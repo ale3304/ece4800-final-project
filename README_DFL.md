@@ -1,0 +1,48 @@
+# Approach 2 — decision-focused predict-then-optimize
+
+## Files
+| file | role |
+|---|---|
+| `split_data.py` | builds day-level samples + monthly nested CV splits (4 inner validation months, 7-day embargo) → `splits/` |
+| `battery.py` | battery constants, batched LP (lossless exact / lossy relaxation), exact lossy MILP, feasibility repair, perfect-foresight bound |
+| `dfl_core.py` | features from the 9 evaluator inputs, linear price model, `schedule_day` (forecast → optimize → repair), error handling, evaluator-style `rollout` |
+| `train_dfl.py` | ridge (MSE) and naive warm starts, SPO+ decision-focused fine-tuning, CV report, final models → `models/`, `results/` |
+| `schedule_lossless.py`, `schedule_lossy.py` | submission entry points (load `models/dfl_*.npz`) |
+| `local_evaluator.py` | local stand-in for the Gradescope evaluator |
+
+## Reproduce
+```bash
+python3 -m venv .venv && .venv/bin/pip install numpy==2.5.5 scipy==1.18.1
+.venv/bin/python split_data.py
+.venv/bin/python train_dfl.py --battery both        # ~14 min with 13 workers; writes results/ and models/
+.venv/bin/python local_evaluator.py --battery both
+```
+Random seeds: `SEED = 0` in `train_dfl.py` (test month m uses `SEED + m`; final model uses `SEED`; sub-seeds per start/alpha/inner split).
+Python 3.14, numpy 2.5.5, scipy 1.18.1 (HiGHS LP/MILP solvers).
+
+## Method summary
+- Predict: linear model on standardized features (today's net-load forecast and its square,
+  forecast minus yesterday's realized net load, yesterday / 7-day mean / 7-day median /
+  last-week prices, yesterday's forecast bias, weekday, month).
+- Optimize: maximize forecast revenue + terminal value `v` for energy left at day end
+  (`v` = q-quantile of last 7 days' prices, × η_out for lossy, 0 on the final day).
+  Lossless: LP. Lossy: MILP with one binary/hour (the LP relaxation charges and discharges
+  simultaneously at negative prices, which the real dynamics do not allow).
+  The schedule is then clipped hour by hour against the exact dynamics, so it is always feasible.
+- Train for revenue: SPO+ loss (Elmachtoub & Grigas 2022) + α·MSE, Adam, minibatch 32,
+  random initial energy per training day. Subgradient 2(w*(c) − w*(2ĉ − c)) needs two LPs.
+- Selection: nested CV. For each test month, ridge λ (by MSE) and q, α, epoch and warm start
+  (by revenue) are chosen on four inner validation months, the model is refit on all remaining
+  days, and the test month is scored once. The final model uses the same procedure on all days.
+- Errors: models load at import (missing files fail immediately). A per-day error returns an
+  idle schedule, prints a traceback and counts in `dfl_core.fallbacks`. `DFL_STRICT=1` raises instead;
+  `local_evaluator.py` always runs strict.
+
+## Results
+See `results/summary_*.txt` (tables) and `results/cv_*.json` (details).
+Caveats: the naive warm start was added after seeing test-month results of the first version
+(kept in `archive_v1/`), so the same year is not fully untouched. The lossy bound is an LP
+relaxation, so lossy percentages are understated. Each CV month starts with a full battery.
+
+## AI assistance
+TODO (team): describe your use of AI here, as the assignment requires.

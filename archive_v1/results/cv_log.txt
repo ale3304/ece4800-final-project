@@ -1,0 +1,42 @@
+
+=== lossless: test-month revenue ($), each month held out in turn ===
+month     naive       MSE       DFL    oracle   DFL%  lam start    q  alpha ep
+    1     11310     10670     10475     12435  84.2%    10 ridge 0.25    0.0 32
+    2      8510      8431      8510      9021  94.3%    10 naive 0.25   None  0
+    3     12744     12362     12374     13229  93.5%    10 ridge 0.25    0.0 36
+    4     12609     12644     12736     13284  95.9%   100 naive 0.25    0.0 32
+    5      9664      9862      9886     10442  94.7%   100 ridge 0.50    0.0  4
+    6      7353      7358      7441      8154  91.3%   100 naive 0.25    0.5 28
+    7     13393     12015     13276     14133  93.9%   100 naive 0.25   0.05 32
+    8     10158     10122     10158     10470  97.0%   100 naive 0.25   None  0
+    9     11548     10680     11527     11979  96.2%    10 naive 0.25   0.05 36
+   10      8125      8264      8222      8978  91.6%   100 naive 0.25    0.0 20
+   11      7559      7587      7631      8006  95.3%  1000 naive 0.25    0.0 36
+   12      5906      5916      5929      6200  95.6%   100 ridge 0.25    0.0 36
+total    118879    115910    118166    126330  93.5%
+      naive: 94.1% of perfect foresight
+  mse_ridge: 91.8% of perfect foresight
+        dfl: 93.5% of perfect foresight
+  CV time 69s
+  final model: {'lam': 100.0, 'start': 'naive', 'q': 0.25, 'alpha': 0.0, 'epochs': 32, 'path': '/Users/amyle/Documents/Cornell/FA26/ECE 5280/Training_Data_export/models/dfl_lossless.npz'}
+
+=== lossy: test-month revenue ($), each month held out in turn ===
+month     naive       MSE       DFL    oracle   DFL%  lam start    q  alpha ep
+    1      9191      8520      8931     10419  85.7%    10 naive 0.25   0.05 40
+    2      7498      7377      7623      8207  92.9%    10 naive 0.25   0.05 12
+    3     12055     11594     12116     13454  90.1%    10 naive 0.25    0.0 24
+    4     12161     12340     12276     13962  87.9%   100 naive 0.25    0.0 28
+    5      9351      9567      9409     10758  87.5%   100 naive 0.50    0.0 16
+    6      6741      6757      6704      7597  88.2%   100 ridge 0.25    0.5  4
+    7     12145     10797     11968     12676  94.4%   100 naive 0.25   0.05 28
+    8      9038      8869      9093      9333  97.4%   100 naive 0.25    0.0 32
+    9     10423      9586     10444     10781  96.9%    10 naive 0.25   0.05 24
+   10      7091      6795      7186      7755  92.7%   100 naive 0.25    0.0 16
+   11      6458      6497      6578      6942  94.8%  1000 naive 0.25   0.05 40
+   12      4560      4576      4551      4931  92.3%   100 naive 0.50   0.05  4
+total    106712    103275    106879    116813  91.5%
+      naive: 91.4% of perfect foresight
+  mse_ridge: 88.4% of perfect foresight
+        dfl: 91.5% of perfect foresight
+  CV time 115s
+  final model: {'lam': 100.0, 'start': 'naive', 'q': 0.25, 'alpha': 0.05, 'epochs': 24, 'path': '/Users/amyle/Documents/Cornell/FA26/ECE 5280/Training_Data_export/models/dfl_lossy.npz'}

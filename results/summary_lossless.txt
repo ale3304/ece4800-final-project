@@ -1,0 +1,25 @@
+
+=== lossless: nested CV, test-month revenue ($) ===
+month           naive       mse_ridge  dfl_from_ridge  dfl_from_naive    dfl_selected     bound   lam start  q     alpha epoch
+    1           11326           10786           10432           11219           11219     12435    10 naive 0.00    0.0   20
+    2            8510            8515            8728            8660            8660      9021   100 naive 0.00    0.0   28
+    3           12744           12372           12452           12536           12536     13229   100 naive 0.00   0.05   28
+    4           12609           12788           12860           12705           12705     13284   100 naive 0.00    0.0   24
+    5            9664            9883            9714            9792            9792     10442   100 naive 0.00    0.0   12
+    6            7353            7411            7379            7556            7379      8154   100 ridge 0.00   0.05    4
+    7           13380           11799           12296           13428           13428     14133    10 naive 0.00    0.0   24
+    8           10160            9735            9732           10188           10188     10470   100 naive 0.00    0.0   32
+    9           11548           11495           11542           11648           11648     11979   100 naive 0.00   0.05    8
+   10            8125            8208            8289            8297            8297      8978   100 naive 0.00    0.0   32
+   11            7559            7570            7613            7558            7558      8006   100 naive 0.00   0.05    4
+   12            5906            5932            5942            5970            5970      6200   100 naive 0.00    0.0   16
+total          118885          116494          116978          119557          119380    126330
+% bnd           94.11           92.21           92.60           94.64           94.50
+RMSE            15.31           12.73           13.01           14.39           14.25  (mean of months)
+paired differences: total $, months won/tied/lost, 95% month-bootstrap interval
+  dfl_from_ridge - mse_ridge:     484  8/0/4  [-814, 1844]
+  dfl_from_naive - naive    :     672  9/0/3  [-133, 1385]
+    dfl_selected - mse_ridge:    2885  8/0/4  [489, 6437]
+    dfl_selected - naive    :     495  9/0/3  [-252, 1149]
+final model: start=naive lam=100.0 q=0.0 alpha=0.0 epoch=40
+time 358s
