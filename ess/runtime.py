@@ -2,11 +2,12 @@
 
 Pipeline for one trading day:
     evaluator inputs -> raw vector -> price forecast (linear model) -> LP over today's
-    24 hours -> hour-by-hour feasibility repair.
+    24 hours (mixed-integer step for the lossy battery) -> hour-by-hour feasibility repair.
 
-Nothing here can make the run fail: if the model fails the forecast is the 7-day mean
-profile, and if anything else fails the output is the all-zero schedule (always feasible,
-zero revenue for that day).
+Nothing here can make the run fail: every stage has a fallback, the last of which is the
+all-zero schedule (always feasible, zero revenue for that day).
+    forecast : linear model -> 7-day mean profile
+    optimizer: CVXPY -> SciPy/HiGHS -> zero schedule
 """
 import os
 import sys
@@ -45,14 +46,23 @@ def forecast(x):
     return np.mean(parts, axis=0)
 
 
+def _optimize(lam, s0, lossy):
+    try:
+        from .optimize import solve_schedule
+        return solve_schedule(lam, s0, lossy=lossy)
+    except Exception as ex:
+        _warn(f"CVXPY path failed ({type(ex).__name__}: {ex}); using SciPy")
+    from .fallback_lp import solve
+    return solve(lam, s0, lossy=lossy)
+
+
 def schedule(lossy, month, day, weekday, initial_energy, days_remaining, net_load_forecast,
              past_net_load_forecasts, past_realized_net_load, past_realized_da_prices):
     s0 = float(np.clip(float(np.asarray(initial_energy).ravel()[0]), 0.0, B.S_MAX))
     try:
-        from .optimize import solve_schedule
         x = pack_raw(month, day, weekday, net_load_forecast, past_net_load_forecasts,
                      past_realized_net_load, past_realized_da_prices)
-        p = solve_schedule(forecast(x), s0, lossy=lossy)
+        p = _optimize(forecast(x), s0, lossy)
     except Exception as ex:
         _warn(f"scheduler failed ({type(ex).__name__}: {ex}); returning the zero schedule")
         p = np.zeros(B.T)

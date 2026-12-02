@@ -9,7 +9,8 @@ Charge c_t >= 0 and discharge d_t >= 0, net exchange p_t = c_t - d_t, over the 2
 Lossy battery. The split (c, d) is the standard convex relaxation of the nonconvex dynamics
 s_{t+1} = s_t + eta*max(p,0) + min(p,0)/eta. It is exact unless the solution charges and
 discharges in the same hour, which can only pay off at negative prices (Al Taha & Bitar,
-arXiv:2403.14010). The repair step then clips whatever the real battery cannot follow.
+arXiv:2403.14010). When that happens the problem is solved again with one binary z_t per
+hour (c_t <= P_MAX z_t, d_t <= -P_MIN (1 - z_t)): a mixed-integer linear program.
 """
 import numpy as np
 import cvxpy as cp
@@ -17,12 +18,13 @@ import cvxpy as cp
 from .battery import T, S_MAX, P_MIN, P_MAX, eta, repair
 
 _CACHE = {}
+_SIMUL_TOL = 1e-6
 
 
 class _Problem:
     """One parametrised problem, built once and re-solved with new numbers every day."""
 
-    def __init__(self, lossy):
+    def __init__(self, lossy, integer):
         e = eta(lossy)
         self.lam = cp.Parameter(T)
         self.s0 = cp.Parameter(nonneg=True)
@@ -31,6 +33,9 @@ class _Problem:
         s = cp.Variable(T + 1)
         cons = [s[0] == self.s0, s[1:] == s[:-1] + e * c - d / e, s >= 0, s <= S_MAX,
                 c <= P_MAX, d <= -P_MIN]
+        if integer:
+            z = cp.Variable(T, boolean=True)
+            cons += [c <= P_MAX * z, d <= -P_MIN * (1 - z)]
         obj = -self.lam @ (c - d)
         self.c, self.d = c, d
         self.prob = cp.Problem(cp.Maximize(obj), cons)
@@ -44,15 +49,17 @@ class _Problem:
         return np.maximum(self.c.value, 0.0), np.maximum(self.d.value, 0.0)
 
 
-def _get(lossy):
-    key = bool(lossy)
+def _get(lossy, integer):
+    key = (bool(lossy), integer)
     if key not in _CACHE:
-        _CACHE[key] = _Problem(key)
+        _CACHE[key] = _Problem(*key)
     return _CACHE[key]
 
 
 def solve_schedule(lam, s0, lossy=False):
     """Net schedule p (24,) for the forecast `lam`, feasible under the true dynamics."""
     lam = np.asarray(lam, dtype=float).ravel()
-    c, d = _get(lossy).solve(lam, s0)
+    c, d = _get(lossy, False).solve(lam, s0)
+    if lossy and np.any(np.minimum(c, d) > _SIMUL_TOL):       # relaxation not exact: MILP
+        c, d = _get(lossy, True).solve(lam, s0)
     return repair(c - d, s0, lossy)
