@@ -9,14 +9,16 @@ Pipeline
      a convex surrogate of regret (revenue lost by scheduling with c_hat instead of c).
      Its subgradient only needs two LP solves per day:
          dl/dc_hat = 2 (w*(c) - w*(2 c_hat - c)),
-     where w*(.) is the battery schedule optimal for the given prices.  We minimise
-         SPO+ + alpha * MSE      (alpha keeps price forecasts on a sensible scale)
-     with Adam on mini-batches. Each training day gets a random initial energy in
-     [0, S_MAX] (the evaluator carries energy over between days) and the same terminal
-     value for leftover energy that the scheduler uses at run time.
+     where w*(.) is the battery schedule optimal for the given prices. Each training day
+     gets a random initial energy in [0, S_MAX] (the evaluator carries energy over between
+     days) and the same value for leftover energy that the scheduler uses at run time.
+     We use Adam on mini-batches with weight decay towards the warm start. To reduce noise,
+     the weights are averaged over the last half of training and over N_SEEDS runs.
+     LR, decay, epochs and averaging were fixed by an experiment scored on the final
+     model's inner validation months (Feb, May, Aug, Nov).
   4. Nested CV (split_data.nested_split). Each month is the test month once. Using only
      the remaining days, four inner validation months choose ridge lambda (MSE) and, by
-     revenue, q, alpha, epoch and warm start; then refit on all remaining days and score
+     revenue, q and warm start; then refit on all remaining days and score
      the test month once. Every warm start is also reported as its own arm.
   5. Final model: exactly the same select-then-fit procedure applied to all 366 days.
 
@@ -43,12 +45,11 @@ RESULTS_DIR = os.path.join(HERE, "results")
 
 RIDGE_LAMS = [1.0, 10.0, 100.0, 1000.0]
 Q_GRID = [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.35, 0.5, 0.75]
-ALPHAS = [0.0, 0.05, 0.5]
-EPOCHS = 40
-EVAL_EVERY = 4
+EPOCHS = 80           # the returned weights are the mean over the last half of these
+N_SEEDS = 5           # and over this many independent runs
 LR = 0.02
 BATCH = 32
-WEIGHT_DECAY = 1e-3   # pulls W back towards the ridge warm start
+WEIGHT_DECAY = 0.1    # pulls W back towards the warm start
 SEED = 0
 
 
@@ -74,27 +75,25 @@ def with_q(params, q):
     return {**params, "q": np.float64(q)}
 
 
-def train_spo(params0, X, Y, past_pr, lossy, q, alpha, epochs, rng, val_fn=None):
-    """SPO+ (+ alpha*MSE) fine-tuning with Adam. Returns [(epoch, val, params)]."""
+def train_spo(params0, X, Y, past_pr, lossy, q, rng):
+    """One SPO+ run with Adam. Returns (W, b) averaged over the last half of the epochs."""
     e_in, e_out = etas(lossy)
-    mu, sd = params0["mu"], params0["sd"]
-    Z = (X - mu) / sd
-    W0 = params0["W"].copy()
-    W, b = params0["W"].copy(), params0["b"].copy()
+    Z = (X - params0["mu"]) / params0["sd"]
+    W0 = params0["W"]
+    W, b = W0.copy(), params0["b"].copy()
     v = np.array([terminal_value(pp, q, lossy, 1) for pp in past_pr])
     mW, vW, mb, vb = (np.zeros_like(W), np.zeros_like(W), np.zeros_like(b), np.zeros_like(b))
     beta1, beta2, eps, step = 0.9, 0.999, 1e-8, 0
-    snap = lambda: with_q({"W": W.copy(), "b": b.copy(), "mu": mu, "sd": sd}, q)
-    hist = [(0, val_fn(snap()) if val_fn else None, snap())]
+    sum_W, sum_b = np.zeros_like(W), np.zeros_like(b)
     N = len(Y)
-    for ep in range(1, epochs + 1):
+    for ep in range(EPOCHS):
         for batch in np.array_split(rng.permutation(N), max(1, N // BATCH)):
-            Zb, Yb, vb_ = Z[batch], Y[batch], v[batch]
+            Zb, Yb, v_batch = Z[batch], Y[batch], v[batch]
             s0 = rng.uniform(0.0, S_MAX, len(batch))
             C = Zb @ W + b
-            w_true = solve_relaxed(Yb, s0, vb_, e_in, e_out)
-            w_spo = solve_relaxed(2 * C - Yb, s0, vb_, e_in, e_out)
-            G = (2 * (w_true - w_spo) + alpha * 2 * (C - Yb)) / len(batch)
+            w_true = solve_relaxed(Yb, s0, v_batch, e_in, e_out)
+            w_spo = solve_relaxed(2 * C - Yb, s0, v_batch, e_in, e_out)
+            G = 2 * (w_true - w_spo) / len(batch)
             gW = Zb.T @ G + WEIGHT_DECAY * (W - W0)
             gb = G.sum(0)
             step += 1
@@ -102,9 +101,19 @@ def train_spo(params0, X, Y, past_pr, lossy, q, alpha, epochs, rng, val_fn=None)
                 m *= beta1; m += (1 - beta1) * g
                 vv *= beta2; vv += (1 - beta2) * g * g
                 P -= LR * (m / (1 - beta1 ** step)) / (np.sqrt(vv / (1 - beta2 ** step)) + eps)
-        if ep % EVAL_EVERY == 0 or ep == epochs:
-            hist.append((ep, val_fn(snap()) if val_fn else None, snap()))
-    return hist
+        if ep >= EPOCHS // 2:
+            sum_W += W
+            sum_b += b
+    n_avg = EPOCHS - EPOCHS // 2
+    return sum_W / n_avg, sum_b / n_avg
+
+
+def train_avg(params0, X, Y, past_pr, lossy, q, seed):
+    """Mean of N_SEEDS runs. The model is linear, so this equals averaging their forecasts."""
+    runs = [train_spo(params0, X, Y, past_pr, lossy, q, np.random.default_rng([*seed, k]))
+            for k in range(N_SEEDS)]
+    W, b = (np.mean(x, axis=0) for x in zip(*runs))
+    return with_q({**params0, "W": W, "b": b}, q)
 
 
 # ----------------------------------------------------------------------------- selection
@@ -131,26 +140,15 @@ def select_and_fit(data, X, pool, inner, lossy, seed):
         q_rev = {q: sum(score(with_q(warm_start(kind, r), q), va)
                         for r, (_, va) in zip(ridges, inner)) for q in Q_GRID}
         q = max(q_rev, key=q_rev.get)
-        best = (q_rev[q], None, 0)                     # epoch 0 = warm start unchanged
-        for ai, alpha in enumerate(ALPHAS):
-            val = {}
-            for j, (r, (tr, va)) in enumerate(zip(ridges, inner)):
-                rng = np.random.default_rng([seed, si, ai, j])
-                for ep, rev, _ in train_spo(warm_start(kind, r), X[tr], Y[tr], PP[tr], lossy, q,
-                                            alpha, EPOCHS, rng, lambda prm: score(prm, va)):
-                    val[ep] = val.get(ep, 0.0) + rev
-            for ep, rev in val.items():
-                if ep > 0 and rev > best[0]:
-                    best = (rev, alpha, ep)
-        rev, alpha, ep = best
+        rev = sum(score(train_avg(warm_start(kind, r), X[tr], Y[tr], PP[tr], lossy, q,
+                                  [seed, si, j]), va)
+                  for j, (r, (tr, va)) in enumerate(zip(ridges, inner)))
         base = with_q(warm_start(kind, ridge_pool), q)
-        fit = base
-        if ep > 0:
-            rng = np.random.default_rng([seed, si, 99])
-            fit = train_spo(base, X[pool], Y[pool], PP[pool], lossy, q, alpha, ep, rng)[-1][2]
+        trained = bool(rev > q_rev[q])                  # otherwise keep the warm start unchanged
+        fit = train_avg(base, X[pool], Y[pool], PP[pool], lossy, q, [seed, si, 99]) if trained else base
         arms["mse_ridge" if kind == "ridge" else "naive"] = base
         arms["dfl_from_" + kind] = fit
-        info["starts"][kind] = {"q": q, "alpha": alpha, "epoch": ep, "inner_rev": rev,
+        info["starts"][kind] = {"q": q, "trained": trained, "inner_rev": max(rev, q_rev[q]),
                                 "inner_rev_start": q_rev[q], "q_rev": q_rev}
     info["start"] = max(info["starts"], key=lambda k: info["starts"][k]["inner_rev"])
     arms["dfl_selected"] = arms["dfl_from_" + info["start"]]
@@ -183,14 +181,13 @@ ARMS = ["naive", "mse_ridge", "dfl_from_ridge", "dfl_from_naive", "dfl_selected"
 
 def summarize(battery, cv):
     out = [f"\n=== {battery}: nested CV, test-month revenue ($) ===",
-           "month " + " ".join(f"{a:>15}" for a in ARMS) + f" {'bound':>9}   lam start  q     alpha epoch"]
+           "month " + " ".join(f"{a:>15}" for a in ARMS) + f" {'bound':>9}   lam start  q    trained"]
     rev = {a: np.array([sum(r["test_daily"][a]) for r in cv]) for a in ARMS}
     bound = np.array([r["perfect_foresight"] for r in cv])
     for i, r in enumerate(cv):
         s = r["starts"][r["start"]]
         out.append(f"{r['test_month']:>5} " + " ".join(f"{rev[a][i]:>15.0f}" for a in ARMS)
-                   + f" {bound[i]:>9.0f}  {r['lam']:>4.0f} {r['start']} {s['q']:.2f}"
-                   + f"  {str(s['alpha']):>5} {s['epoch']:>4}")
+                   + f" {bound[i]:>9.0f}  {r['lam']:>4.0f} {r['start']} {s['q']:.2f} {s['trained']}")
     out.append("total " + " ".join(f"{rev[a].sum():>15.0f}" for a in ARMS) + f" {bound.sum():>9.0f}")
     out.append("% bnd " + " ".join(f"{100 * rev[a].sum() / bound.sum():>15.2f}" for a in ARMS))
     out.append("RMSE  " + " ".join(f"{np.mean([r['test_rmse'][a] for r in cv]):>15.2f}" for a in ARMS)
@@ -227,7 +224,7 @@ def main():
         s = final["starts"][final["start"]]
         text = summarize(battery, cv) + (
             f"\nfinal model: start={final['start']} lam={final['lam']} q={s['q']}"
-            f" alpha={s['alpha']} epoch={s['epoch']}\ntime {time.time() - t0:.0f}s")
+            f" trained={s['trained']}\ntime {time.time() - t0:.0f}s")
         print(text, flush=True)
         os.makedirs(RESULTS_DIR, exist_ok=True)
         os.makedirs(MODEL_DIR, exist_ok=True)

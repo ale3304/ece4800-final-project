@@ -16,7 +16,7 @@ from battery import S_MAX, T, etas, is_feasible, solve_day, storage_path, termin
 HERE = os.path.dirname(os.path.abspath(__file__))
 MODEL_DIR = os.path.join(HERE, "models")
 
-
+# Turn all of the inputs of the function into features
 def features(month, weekday, fc, past_fc, past_nl, past_pr):
     """Batched features. month, weekday: (N,); fc: (N,24); past_*: (N,24,7)."""
     month = np.asarray(month, float)
