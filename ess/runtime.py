@@ -1,0 +1,62 @@
+"""Run-time entry point shared by schedule_lossless.py and schedule_lossy.py.
+
+Pipeline for one trading day:
+    evaluator inputs -> raw vector -> price forecast (linear model) -> LP over today's
+    24 hours -> hour-by-hour feasibility repair.
+
+Nothing here can make the run fail: if the model fails the forecast is the 7-day mean
+profile, and if anything else fails the output is the all-zero schedule (always feasible,
+zero revenue for that day).
+"""
+import os
+import sys
+import numpy as np
+
+from . import battery as B
+from . import linear
+from .data import ROOT, pack_raw, SL_PAST_PR
+
+ART = os.path.join(ROOT, "artifacts")
+_STATE = {}
+
+
+def _warn(msg):
+    print(f"[ess] WARNING: {msg}", file=sys.stderr)
+
+
+def _load():
+    if _STATE:
+        return _STATE
+    z = np.load(os.path.join(ART, "correctors.npz"))
+    _STATE["corr"] = [dict(W=z[f"W{k}"], b=z[f"b{k}"], mu=z[f"mu{k}"], sd=z[f"sd{k}"])
+                      for k in range(int(z["n"]))]
+    return _STATE
+
+
+def forecast(x):
+    """24-hour price forecast in $/MWh for one raw input vector."""
+    parts = []
+    try:
+        parts += [linear.predict(c, x)[0] for c in _load()["corr"]]
+    except Exception as ex:
+        _warn(f"linear model failed ({ex})")
+    if not parts:
+        parts = [x[SL_PAST_PR].reshape(7, 24).mean(0)]
+    return np.mean(parts, axis=0)
+
+
+def schedule(lossy, month, day, weekday, initial_energy, days_remaining, net_load_forecast,
+             past_net_load_forecasts, past_realized_net_load, past_realized_da_prices):
+    s0 = float(np.clip(float(np.asarray(initial_energy).ravel()[0]), 0.0, B.S_MAX))
+    try:
+        from .optimize import solve_schedule
+        x = pack_raw(month, day, weekday, net_load_forecast, past_net_load_forecasts,
+                     past_realized_net_load, past_realized_da_prices)
+        p = solve_schedule(forecast(x), s0, lossy=lossy)
+    except Exception as ex:
+        _warn(f"scheduler failed ({type(ex).__name__}: {ex}); returning the zero schedule")
+        p = np.zeros(B.T)
+    p = B.repair(np.asarray(p, dtype=float).ravel()[:B.T], s0, lossy)
+    if p.shape != (B.T,) or not B.is_feasible(p, s0, lossy, tol=0.0):
+        p = np.zeros(B.T)
+    return p.reshape(B.T, 1)
