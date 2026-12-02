@@ -1,7 +1,7 @@
 """SciPy-only scheduler (HiGHS through scipy.optimize) used when CVXPY is unavailable or fails.
 
-Solves the problem of optimize.py:
-    min  lam^T c - lam^T d
+Solves the nominal / box-robust problem of optimize.py:
+    min  (lam + delta)^T c - (lam - delta)^T d
     s.t. s_{t+1} = s_t + eta*c_t - d_t/eta,  0 <= s <= S_MAX,  0 <= c, d <= 2.5
 and, for the lossy battery, adds one binary per hour (no simultaneous charge and discharge)
 when the relaxation is not exact.
@@ -23,12 +23,13 @@ def _dynamics(H, e):
     return A.tocsr()
 
 
-def solve(lam, s0, lossy=False):
+def solve(lam, s0, lossy=False, delta=None):
     lam = np.asarray(lam, dtype=float).ravel()
     H = len(lam)
+    delta = np.zeros(H) if delta is None else np.asarray(delta, dtype=float).ravel()[:H]
     e = _eta(lossy)
     s0 = float(min(max(s0, 0.0), S_MAX))
-    cost = np.concatenate([lam, -lam, np.zeros(H)])
+    cost = np.concatenate([lam + delta, -(lam - delta), np.zeros(H)])
     A = _dynamics(H, e)
     b = np.zeros(H)
     b[0] = s0

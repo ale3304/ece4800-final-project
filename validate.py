@@ -12,7 +12,7 @@ boundary). That gives 275 validation days, April-December.
 Scoring. The validation days are run as ONE closed loop under the true battery dynamics:
 the battery starts full and stored energy carries from day to day, as in the evaluator.
 `±` is one standard error of a row's gap to the reference row, from the daily differences.
-Out-of-fold forecasts are cached in results/oof/.
+Out-of-fold forecasts are cached in results/oof/ (train.py uses them for the error radius).
 """
 import os
 import sys
@@ -20,6 +20,7 @@ import numpy as np
 
 from ess import battery as B
 from ess.data import ROOT, build_dataset, load_config, SL_PAST_PR
+from ess.features import scales
 from ess.forest import Forest
 from ess.linear import LinearCorrector
 from ess.optimize import solve_schedule
@@ -62,11 +63,11 @@ def walk_forward(X, P, refit=False):
     return out
 
 
-def simulate(pred, prices, lossy):
-    """Daily revenue of planning on `pred` over consecutive days."""
+def simulate(pred, prices, lossy, delta=None):
+    """Daily revenue of planning on `pred` over consecutive days (delta: per-day error radius)."""
     s, rev = B.S_MAX, np.zeros(len(prices))
     for i in range(len(prices)):
-        p = solve_schedule(pred[i], s, lossy)
+        p = solve_schedule(pred[i], s, lossy, None if delta is None else delta[i])
         assert B.is_feasible(p, s, lossy), f"infeasible schedule on day {i}"
         rev[i] = B.revenue(p, prices[i])
         s = B.trajectory(p, s, lossy)[-1]
@@ -74,15 +75,27 @@ def simulate(pred, prices, lossy):
 
 
 def main():
+    cfg = load_config()
     X, P = build_dataset()
     oof = walk_forward(X, P, "--refit" in sys.argv)
+    folds = month_folds(X[:, 0].astype(int))
     va = np.arange(FIRST_VAL_ROW, len(X))
     rows = {"7-day mean of past prices (reference)": X[:, SL_PAST_PR].reshape(len(X), 7, 24).mean(1), **oof}
-    rows["blend of the three"] = np.mean(list(oof.values()), axis=0)
+    rows["blend of the three"] = blend = np.mean(list(oof.values()), axis=0)
+    # error radius of the robust LP for each fold: residuals of EARLIER folds only (the first
+    # fold has none and borrows its own)
+    sc = scales(X)[1]
+    resid = np.abs(P - blend) / sc[:, None]
+    unit = np.zeros(P.shape)
+    for k, (_, v) in enumerate(folds):
+        unit[v] = resid[np.concatenate([f[1] for f in folds[:k]]) if k else v].mean(0)
     daily = {(n, l): simulate(f[va], P[va], l) for n, f in rows.items() for l in (False, True)}
+    for l, kappa in ((False, cfg["kappa_lossless"]), (True, cfg["kappa_lossy"])):
+        delta = kappa * sc[va, None] * unit[va] if kappa > 0 else None
+        daily["blend, deployed scheduler", l] = simulate(blend[va], P[va], l, delta)
     ref = next(iter(rows))
     print(f"walk-forward, {len(va)} days, total revenue in dollars\n{'forecast':40s} {'lossless':>16s} {'lossy':>16s}")
-    for n in rows:
+    for n in list(rows) + ["blend, deployed scheduler"]:
         cells = []
         for l in (False, True):
             se = (daily[n, l] - daily[ref, l]).std(ddof=1) * np.sqrt(len(va))

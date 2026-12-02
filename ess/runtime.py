@@ -2,8 +2,8 @@
 
 Pipeline for one trading day:
     evaluator inputs -> raw vector -> price forecast (average of two SPO+-trained linear
-    models and a random forest) -> LP over today's 24 hours (mixed-integer step for the
-    lossy battery) -> hour-by-hour feasibility repair.
+    models and a random forest) -> LP over today's 24 hours (box-robust for the lossless
+    battery, mixed-integer step for the lossy one) -> hour-by-hour feasibility repair.
 
 Nothing here can make the run fail: every stage has a fallback, the last of which is the
 all-zero schedule (always feasible, zero revenue for that day).
@@ -17,7 +17,8 @@ import numpy as np
 
 from . import battery as B
 from . import linear, forest
-from .data import ROOT, pack_raw, SL_PAST_PR
+from .data import ROOT, pack_raw, load_config, SL_PAST_PR
+from .features import scales
 
 ART = os.path.join(ROOT, "artifacts")
 _STATE = {}
@@ -30,9 +31,11 @@ def _warn(msg):
 def _load():
     if _STATE:
         return _STATE
+    _STATE["cfg"] = load_config()
     z = np.load(os.path.join(ART, "correctors.npz"))
     _STATE["corr"] = [dict(W=z[f"W{k}"], b=z[f"b{k}"], mu=z[f"mu{k}"], sd=z[f"sd{k}"])
                       for k in range(int(z["n"]))]
+    _STATE["delta_unit"] = z["delta_unit"]
     try:
         import joblib
         with warnings.catch_warnings():
@@ -64,23 +67,27 @@ def forecast(x):
     return np.mean(parts, axis=0)
 
 
-def _optimize(lam, s0, lossy):
+def _optimize(lam, s0, lossy, delta):
     try:
         from .optimize import solve_schedule
-        return solve_schedule(lam, s0, lossy=lossy)
+        return solve_schedule(lam, s0, lossy=lossy, delta=delta)
     except Exception as ex:
         _warn(f"CVXPY path failed ({type(ex).__name__}: {ex}); using SciPy")
     from .fallback_lp import solve
-    return solve(lam, s0, lossy=lossy)
+    return solve(lam, s0, lossy=lossy, delta=delta)
 
 
 def schedule(lossy, month, day, weekday, initial_energy, days_remaining, net_load_forecast,
              past_net_load_forecasts, past_realized_net_load, past_realized_da_prices):
     s0 = float(np.clip(float(np.asarray(initial_energy).ravel()[0]), 0.0, B.S_MAX))
     try:
+        st = _load()
         x = pack_raw(month, day, weekday, net_load_forecast, past_net_load_forecasts,
                      past_realized_net_load, past_realized_da_prices)
-        p = _optimize(forecast(x), s0, lossy)
+        lam = forecast(x)
+        kappa = float(st["cfg"]["kappa_lossy" if lossy else "kappa_lossless"])
+        delta = kappa * scales(x)[1][0] * st["delta_unit"] if kappa > 0 else None
+        p = _optimize(lam, s0, lossy, delta)
     except Exception as ex:
         _warn(f"scheduler failed ({type(ex).__name__}: {ex}); returning the zero schedule")
         p = np.zeros(B.T)
