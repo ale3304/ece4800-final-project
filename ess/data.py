@@ -7,6 +7,7 @@ matching the columns of the 24x7 matrices in Section 3 of the handout. Nothing f
 other than its DA net-load forecast is included, so no target leakage is possible.
 """
 import os
+import json
 import numpy as np
 import pandas as pd
 
@@ -21,6 +22,12 @@ SL_FC = slice(3, 27)
 SL_PAST_FC = slice(27, 27 + 168)
 SL_PAST_NL = slice(27 + 168, 27 + 336)
 SL_PAST_PR = slice(27 + 336, 27 + 504)
+
+
+def load_config():
+    """Settings of the pipeline (config.json): seed, model hyperparameters, robustness radius."""
+    with open(os.path.join(ROOT, "config.json")) as f:
+        return json.load(f)
 
 
 def _to_days(df):
