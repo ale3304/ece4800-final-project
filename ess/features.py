@@ -56,3 +56,26 @@ def local_features(X):
                    ynl - pfc[:, 0]], axis=2)                        # n x 24 x 5
     return np.concatenate([lag, nl, np.repeat(day[:, None, :], 24, axis=1)], axis=2)
 
+
+def hour_features(X):
+    """One row per (day, hour) for the random forest: (n*24) x 21."""
+    r = split_raw(X)
+    n = len(r["fc"])
+    pc, ps = [a[:, None] for a in scales(X)]
+    nc, ns = [a[:, None] for a in _net_load_scale(r)]
+    fc, yfc, ynl = (r["fc"] - nc) / ns, (r["pfc"][:, 0] - nc) / ns, (r["pnl"][:, 0] - nc) / ns
+    ypr, p2, p7 = [(r["ppr"][:, k] - pc) / ps for k in (0, 1, 6)]
+    pm, fm = (r["ppr"].mean(1) - pc) / ps, (r["pfc"].mean(1) - nc) / ns
+    wd = r["cal"][:, 2]
+    rows = []
+    for h in range(24):
+        hm, hp = (h - 1) % 24, (h + 1) % 24
+        rows.append(np.column_stack([
+            np.full(n, h), np.zeros(n), (wd - 1) % 7,          # hour, horizon (0 = today), weekday
+            fc[:, h], fc[:, hm], fc[:, hp], fc[:, h] - yfc[:, h], fc[:, h] - fm[:, h],
+            ynl[:, h] - yfc[:, h],
+            ypr[:, h], p2[:, h], p7[:, h], pm[:, h],
+            fc.mean(1), fc.min(1), fc.max(1), (fc - yfc).mean(1),
+            ypr.mean(1), ypr.min(1), ypr.max(1), ps[:, 0],
+        ]))
+    return np.stack(rows, axis=1).reshape(n * 24, -1)

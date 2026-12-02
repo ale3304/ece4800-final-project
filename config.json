@@ -1,3 +1,5 @@
 {
- "linear": {"loss": "spo", "epochs": 60, "lr": 0.01, "l2": 0.001}
+ "seed": 0,
+ "linear": {"loss": "spo", "epochs": 60, "lr": 0.01, "l2": 0.001},
+ "forest": {"n_estimators": 200, "min_samples_leaf": 5, "max_features": 0.5}
 }

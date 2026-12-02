@@ -20,6 +20,7 @@ import numpy as np
 
 from ess import battery as B
 from ess.data import ROOT, build_dataset, load_config, SL_PAST_PR
+from ess.forest import Forest
 from ess.linear import LinearCorrector
 from ess.optimize import solve_schedule
 
@@ -30,7 +31,8 @@ OOF = os.path.join(ROOT, "results", "oof")
 def models(cfg):
     """The forecasters to validate, by name."""
     return {"spo_lossless": lambda: LinearCorrector(lossy=False, **cfg["linear"]),
-            "spo_lossy": lambda: LinearCorrector(lossy=True, **cfg["linear"])}
+            "spo_lossy": lambda: LinearCorrector(lossy=True, **cfg["linear"]),
+            "forest": lambda: Forest(cfg["seed"], **cfg["forest"])}
 
 
 def month_folds(months, first=FIRST_VAL_ROW):
@@ -76,7 +78,7 @@ def main():
     oof = walk_forward(X, P, "--refit" in sys.argv)
     va = np.arange(FIRST_VAL_ROW, len(X))
     rows = {"7-day mean of past prices (reference)": X[:, SL_PAST_PR].reshape(len(X), 7, 24).mean(1), **oof}
-    rows["average of the two"] = np.mean(list(oof.values()), axis=0)
+    rows["blend of the three"] = np.mean(list(oof.values()), axis=0)
     daily = {(n, l): simulate(f[va], P[va], l) for n, f in rows.items() for l in (False, True)}
     ref = next(iter(rows))
     print(f"walk-forward, {len(va)} days, total revenue in dollars\n{'forecast':40s} {'lossless':>16s} {'lossy':>16s}")
