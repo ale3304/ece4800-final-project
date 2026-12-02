@@ -1,5 +1,18 @@
 # Approach 2 — decision-focused predict-then-optimize
 
+**Overview.** Each day, the scheduler forecasts the 24 day-ahead prices with a linear model
+(starting from yesterday's prices plus learned corrections). It then chooses the battery
+schedule that earns the most under that forecast, using an LP for lossless and a MILP for
+lossy, and a value for energy left at the end of the day. Finally it clips the schedule so it
+is always feasible. The model is trained for revenue rather than price accuracy, using the
+SPO+ loss. Compared with the previous version, only training changed. The weights are now
+averaged over the last half of training and over 5 seeds, decay towards the starting model is
+stronger (0.1 instead of 0.001), and the step size and epoch count are fixed (0.02, 80 epochs)
+instead of chosen per fold. On the 12 nested-CV test months, revenue rose from 94.50% to
+95.46% of the perfect-foresight bound for lossless (+$1,219, better in 12 of 12 months) and
+from 91.97% to 92.79% for lossy (+$956, better in 11 of 12). The selected model now clearly
+beats the naive forecast too: +$1,714 lossless and +$1,652 lossy, 11 of 12 months each.
+
 ## Files
 | file | role |
 |---|---|
