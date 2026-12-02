@@ -1,0 +1,90 @@
+\input{preamble}
+\title{Note 1: how the data are split and how a method is scored}
+\begin{document}
+\maketitle
+\notice
+
+\section{One training example}
+For trading day $i$ the evaluator passes
+\[
+x_i=\bigl(\text{month}_i,\ \text{day}_i,\ \text{weekday}_i,\ f_i,\ F_i,\ L_i,\ \Lambda_i\bigr),
+\qquad f_i\in\R^{24},\quad F_i,L_i,\Lambda_i\in\R^{24\times7},
+\]
+where $f_i$ is the net-load forecast of day $i$ and column $k$ of $F_i$, $L_i$, $\Lambda_i$
+holds the net-load forecast, realized net load and realized prices of day $i-k$,
+$k=1,\dots,7$. The target is the day's price vector $\lam_i\in\R^{24}$. The data set is
+\[
+\mathcal{D}=\{(x_i,\lam_i)\}_{i=1}^{N},\qquad N=366,
+\]
+one pair per day of the released year; the seven history days only supply the lags of the
+first week. Nothing measured on day $i$ enters $x_i$ except $f_i$, so a model that maps
+$x_i$ to a forecast of $\lam_i$ cannot see its own target (\code{ess/data.py}).
+
+\section{Walk-forward split}
+Days are in time order and neighbouring days are strongly correlated. A random $K$-fold
+split would train on days after the ones it tests on and would look better than it is.
+We use an expanding window with one fold per calendar month $m\in\{4,\dots,12\}$:
+\begin{equation}
+V_m=\{i:\ \text{month}_i=m\},\qquad a_m=\min V_m,\qquad T_m=\{1,\dots,a_m-2\}.
+\end{equation}
+A model is fitted on $T_m$ and forecasts the days of $V_m$:
+\begin{equation}
+\theta_m=\operatorname{fit}\bigl(\{(x_i,\lam_i)\}_{i\in T_m}\bigr),\qquad
+\lamh_i=F(x_i;\theta_m)\quad\text{for } i\in V_m .
+\end{equation}
+Every forecast therefore comes from a model that saw only earlier days. January--March
+($90$ days) is always training data and is never validated. The validation set is
+$V=\bigcup_m V_m$, $|V|=275$ days, April--December.
+\begin{center}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+month $m$ & 4 & 5 & 6 & 7 & 8 & 9 & 10 & 11 & 12\\
+\midrule
+$|T_m|$ & 90 & 120 & 151 & 181 & 212 & 243 & 273 & 304 & 334\\
+$|V_m|$ & 30 & 31 & 30 & 31 & 31 & 30 & 31 & 30 & 31\\
+\bottomrule
+\end{tabular}
+\end{center}
+The day $a_m-1$ is left out of $T_m$. This one-day gap is conservative: the targets are
+same-day prices, so no leakage would occur without it.
+
+\section{Scoring: one closed loop}
+Forecast error is not the score. The validation days are run in order under the true
+battery dynamics, as the evaluator does. With $\pi$ the scheduler (forecast to schedule,
+Note~3) and $s_i$ the stored energy at the start of day $i$:
+\begin{equation}
+s_{a_4}=\Smax,\qquad p_i=\pi(\lamh_i,s_i),\qquad r_i=-\lam_i\T p_i,\qquad
+s_{i+1}=s_i^{\text{end}},
+\end{equation}
+where $s_i^{\text{end}}$ is the stored energy after playing $p_i$ from $s_i$ under the true
+dynamics, and the score is $R=\sum_{i\in V}r_i$. Every $p_i$ is checked for feasibility
+(\code{validate.py}, \code{simulate}).
+
+\section{Comparing two methods}
+Two methods $A$ and $B$ are run on the same days, so their daily revenues are paired.
+With $d_i=r_i^A-r_i^B$ and $D=|V|$,
+\begin{equation}
+R^A-R^B=\sum_{i\in V}d_i,\qquad
+\operatorname{se}=\sqrt{D}\;\Bigl(\tfrac{1}{D-1}\sum_{i\in V}(d_i-\bar d)^2\Bigr)^{1/2}.
+\end{equation}
+A table entry $86{,}728\pm133$ is the total $R^A$ and this standard error against the
+reference row $B$. A gap below about $2\operatorname{se}$ could be chance. The formula
+treats days as independent; stored energy links neighbouring days, so it is approximate.
+
+\section{Which data each number uses}
+\begin{itemize}
+\item \emph{Choosing models and settings:} walk-forward revenue $R$ on $V$.
+\item \emph{Submitted models:} refitted on all $N=366$ days (\code{train.py}).
+\item \emph{Error radius of the robust LP} (Note~3): the per-hour mean absolute
+out-of-fold error in units of the day's price scale $\sigma_i$ (Note~2),
+\begin{equation}
+\bar\delta_h=\frac{1}{|V|}\sum_{i\in V}\frac{|\lam_{i,h}-\lamh_{i,h}|}{\sigma_i},
+\qquad h=1,\dots,24 .
+\end{equation}
+In-sample errors would be far too small. When the robust LP is itself validated, fold $m$
+uses only the residuals of earlier folds, $\bigcup_{m'<m}V_{m'}$; April has none and
+borrows its own, which is slightly optimistic for that month.
+\item \emph{Evaluator loop on the training year} (\code{local\_evaluator.py}): in-sample,
+used to test plumbing, feasibility and run time only.
+\end{itemize}
+\end{document}

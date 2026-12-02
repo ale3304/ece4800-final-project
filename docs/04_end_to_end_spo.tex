@@ -1,0 +1,116 @@
+\input{preamble}
+\title{Note 4: end-to-end training by partial minimisation (SPO+)}
+\begin{document}
+\maketitle
+\notice
+
+\section{What we want to minimise}
+Write the scheduling problem as a cost minimisation over the day's feasible set
+$\cP=\cP(s_1)$ (Note~3; a polytope in the charge/discharge variables):
+\begin{equation}
+\pstar(v)\in\argmin_{p\in\cP}v\T p ,\qquad\text{revenue}=-\lam\T p .
+\end{equation}
+The scheduler plays $\pstar(\lamh)$ and is paid on the true prices $\lam$. Its loss
+against knowing $\lam$ is the \emph{regret}
+\begin{equation}
+\ell(\lamh;\lam)=\lam\T\pstar(\lamh)-\lam\T\pstar(\lam)\ \ge0 . \label{eq:regret}
+\end{equation}
+This is the quantity to train on, but $\pstar(\lamh)$ jumps from vertex to vertex of $\cP$,
+so $\ell$ is piecewise constant in $\lamh$: its gradient is zero almost everywhere.
+
+\section{Partial minimisation}
+Minimise the schedule out of the downstream problem and keep only the price vector:
+\begin{equation}
+g(v)=\inf_{p\in\cP}f(v,p),\qquad f(v,p)=v\T p . \label{eq:g}
+\end{equation}
+For fixed $p$, $f(\cdot,p)$ is linear, so $g$ is a pointwise infimum of linear functions
+and therefore \emph{concave}; equivalently $-g(v)=\sup_{p\in\cP}(-v)\T p$ is the support
+function of $\cP$ at $-v$, which is convex. (The rule ``$f$ jointly convex $\Rightarrow$
+$\inf_p f$ convex'' does not apply: $v\T p$ is bilinear.) A minimiser is a supergradient:
+for any $u$,
+\begin{equation}
+g(u)=\inf_{p\in\cP}u\T p\ \le\ u\T\pstar(v)=g(v)+\pstar(v)\T(u-v) , \label{eq:super}
+\end{equation}
+so $\pstar(v)\in\partial g(v)$, and $\nabla g(v)=\pstar(v)$ where the minimiser is unique
+(Danskin). One LP solve gives both $g(v)$ and a supergradient, with no differentiation
+through the solver.
+
+\section{The SPO+ loss}
+Since $g(\lam)=\lam\T\pstar(\lam)$ and $\lamh\T\pstar(\lamh)=g(\lamh)$, the regret
+\eqref{eq:regret} can be bounded in two steps:
+\begin{align}
+\ell(\lamh;\lam)&=(\lam-2\lamh)\T\pstar(\lamh)+2g(\lamh)-g(\lam)\notag\\
+&\le\sup_{p\in\cP}(\lam-2\lamh)\T p+2g(\lamh)-g(\lam)
+=-g(2\lamh-\lam)+2g(\lamh)-g(\lam)\notag\\
+&\le-g(2\lamh-\lam)+2\lamh\T\pstar(\lam)-\lam\T\pstar(\lam)
+\;=:\;L(\lamh;\lam), \label{eq:spo}
+\end{align}
+using $g(\lamh)\le\lamh\T\pstar(\lam)$ in the last step, which is \eqref{eq:super} with
+$u=\lamh$, $v=\lam$. $L$ is the SPO+ loss of Elmachtoub and Grigas (2022). It is
+\begin{itemize}
+\item an upper bound on the regret, with $L(\lam;\lam)=0$;
+\item \emph{convex} in $\lamh$: $-g(2\lamh-\lam)$ is a convex function of an affine map, and
+the rest is affine;
+\item cheap to differentiate: by \eqref{eq:super} a subgradient is
+\begin{equation}
+q=2\bigl(\pstar(\lam)-\pstar(2\lamh-\lam)\bigr)\ \in\ \partial_{\lamh}L(\lamh;\lam).
+\label{eq:subgrad}
+\end{equation}
+\end{itemize}
+
+\section{The training problem}
+The forecaster is the linear model of Note~2: with $\tilde Z_i\in\R^{24\times15}$ the
+standardised features of day $i$, $m_i$ and $\sigma_i$ its price centre and scale,
+\[
+\lamh_i(w,b)=m_i\mathbf 1+\sigma_i\bigl(\bar y_i+\tilde Z_i w+b\bigr),
+\]
+affine in $(w,b)$. Only the loss changes relative to Note~2:
+\begin{equation}
+\min_{w\in\R^{15},\,b\in\R^{24}}\ J(w,b)=\frac1N\sum_{i=1}^{N}\frac{1}{\sigma_i}
+L\bigl(\lamh_i(w,b);\lam_i\bigr)+\rho\bigl(\|w\|_2^2+\|b\|_2^2\bigr),\qquad\rho=10^{-3}.
+\label{eq:train}
+\end{equation}
+$J$ is convex: a convex function of an affine map, plus a convex quadratic. The weight
+$1/\sigma_i$ puts the loss in units of the day's price scale so volatile weeks do not
+dominate. By the chain rule with \eqref{eq:subgrad}, $q_i$ evaluated at $\lamh_i$,
+\begin{equation}
+\partial_w J\ni\frac1N\sum_{i=1}^{N}\tilde Z_i\T q_i+2\rho w,\qquad
+\partial_b J\ni\frac1N\sum_{i=1}^{N}q_i+2\rho b ,
+\end{equation}
+so one pass costs $N$ LP solves for $\pstar(2\lamh_i-\lam_i)$; the $\pstar(\lam_i)$ do not
+depend on $(w,b)$. Training is 60 full-batch Adam steps from $w=0$, $b=0$ (step $0.01$,
+cosine decay). The starting point is the 7-day mean baseline, and the method has no
+randomness (\code{ess/linear.py}, \code{ess/spo.py}).
+
+\emph{Which $\cP$.} The downstream problem is the deployed one: a one-day plan,
+$\cP=\cP(0)$, starting empty. Two models are trained, one with the lossless set
+($\eta=1$) and one with the relaxed lossy set ($\eta=0.95$); the relaxation keeps $\cP$ a
+polytope, which \eqref{eq:g}--\eqref{eq:spo} need. Both models are used for both batteries.
+
+\emph{Implementation.} The LP is built once in HiGHS and re-solved after editing only
+its cost vector, warm-started from the previous basis. On a day with tied prices the LP
+has several optimal plans; $\pstar(\lam_i)$ is recomputed every 10 epochs and the solver
+may then return another of them.
+
+\section{What it earns}
+Same model, same features, two losses. Walk-forward revenue with the plain LP (Note~1),
+$\pm$ against the first row; price error is the mean absolute out-of-fold error in \$/MWh.
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+forecast & price error & lossless & lossy\\
+\midrule
+7-day mean (reference; the start of training) & 8.91 & 86{,}120 & 77{,}624\\
+squared error, 300 epochs (Note~2) & 5.64 & $86{,}501\pm174$ & $77{,}996\pm179$\\
+SPO+ through the lossless LP & 10.74 & $86{,}523\pm135$ & $78{,}134\pm130$\\
+SPO+ through the lossy LP & 7.92 & $86{,}568\pm141$ & $78{,}261\pm157$\\
+average of the two SPO+ models & & $86{,}608\pm138$ & $78{,}272\pm140$\\
+\bottomrule
+\end{tabular}
+\end{center}
+The SPO+ models have a larger price error than the squared-error model and earn at least
+as much. Taking the squared-error row as the reference instead, the two SPO+ rows are
+$86{,}523\pm151$ and $86{,}568\pm142$ (lossless) and $78{,}134\pm147$ and $78{,}261\pm136$
+(lossy): every gap is below two standard errors, so on this year the loss alone is not a
+measurable effect. The blend with the forest (Note~2) earns $86{,}698$ and $78{,}463$.
+\end{document}

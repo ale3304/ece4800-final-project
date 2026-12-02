@@ -1,0 +1,103 @@
+\input{preamble}
+\title{Note 2: the price forecast (predict, then optimize)}
+\begin{document}
+\maketitle
+\notice
+
+\section{Predict, then optimize}
+The schedule is the solution of the scheduling problem (Note~3) with a forecast $\lamh_i$ in
+place of the unknown prices:
+\begin{equation}
+p_i=\argmax_{p\in\cP(s_i)}\ -\lamh_i\T p ,\qquad \lamh_i=F(x_i;\theta).
+\end{equation}
+This note is about $F$. Only the argmax matters, so what the forecast must get right is
+the \emph{shape} of the day (which hours are cheap, which are dear), not its level.
+
+\section{Normalisation}
+Prices and net load are expressed relative to the trailing week, so a model learns how
+today differs from last week and still applies when the price level changes. For day $i$,
+with $\Lambda_i\in\R^{24\times7}$ the past week's prices and $F_i$ its net-load forecasts,
+\begin{align}
+m_i&=\operatorname{median}(\Lambda_i), &
+\sigma_i&=\max\Bigl\{\tfrac{1}{168}\textstyle\sum_{h,k}|\Lambda_{i,h,k}-m_i|,\ 1\Bigr\},\\
+n_i&=\operatorname{mean}(F_i), &
+\nu_i&=\max\bigl\{\operatorname{std}(F_i),\ 500\bigr\}.
+\end{align}
+The mean absolute deviation is used for $\sigma_i$ because it reacts much less to price
+spikes than the standard deviation. Normalised quantities:
+\[
+y_{i,h}=\frac{\lam_{i,h}-m_i}{\sigma_i},\qquad
+\tilde\Lambda_{i,h,k}=\frac{\Lambda_{i,h,k}-m_i}{\sigma_i},\qquad
+\tilde f_{i,h}=\frac{f_{i,h}-n_i}{\nu_i},\qquad
+\tilde F_{i,h,k}=\frac{F_{i,h,k}-n_i}{\nu_i}.
+\]
+On the training year $\sigma_i$ ranges from $6.9$ to $58.8$~\$/MWh (\code{ess/features.py}).
+
+\section{Linear model}
+The baseline is the 7-day mean profile,
+$\bar y_{i,h}=\tfrac17\sum_{k=1}^{7}\tilde\Lambda_{i,h,k}$. The model corrects it linearly:
+\begin{equation}
+\hat y_{i,h}=\bar y_{i,h}+\tilde z_{i,h}\T w+b_h,\qquad
+\lamh_{i,h}=m_i+\sigma_i\,\hat y_{i,h},\qquad w\in\R^{15},\ b\in\R^{24}. \label{eq:model}
+\end{equation}
+The slope $w$ is shared by the 24 hours and $b$ is a per-hour offset: 39 numbers in all.
+With $w=0$, $b=0$ the model \emph{is} the baseline. The features $z_{i,h}\in\R^{15}$ of
+hour $h$ (indices in $h$ are cyclic, $\bar F_{i,h}=\tfrac17\sum_k\tilde F_{i,h,k}$):
+\begin{center}
+\begin{tabular}{ll}
+\toprule
+7 lagged prices & $\tilde\Lambda_{i,h,k}$, $k=1,\dots,7$\\
+net-load forecast & $\tilde f_{i,h}$\\
+gap to the weekly mean & $\tilde f_{i,h}-\bar F_{i,h}$\\
+gap to yesterday's forecast & $\tilde f_{i,h}-\tilde F_{i,h,1}$\\
+slope across the hour & $\tilde f_{i,h+1}-\tilde f_{i,h-1}$\\
+yesterday's forecast error & $(L_{i,h,1}-n_i)/\nu_i-\tilde F_{i,h,1}$\\
+three day-level terms & $\operatorname{mean}_h(\tilde f_{i,h}-\bar F_{i,h})$,\ \
+$\operatorname{mean}_h\tilde\Lambda_{i,h,1}$,\ \ $\max_h\tilde f_{i,h}-\min_h\tilde f_{i,h}$\\
+\bottomrule
+\end{tabular}
+\end{center}
+$\tilde z=(z-\mu)/s$ standardises each feature with the mean and standard deviation of the
+training rows.
+
+\section{Training for accuracy}
+Trained for price accuracy, the model solves a ridge-type least-squares problem,
+\begin{equation}
+\min_{w,b}\ \frac{1}{24N}\sum_{i=1}^{N}\sum_{h=1}^{24}\bigl(\hat y_{i,h}-y_{i,h}\bigr)^2
++\rho\bigl(\|w\|_2^2+\|b\|_2^2\bigr),\qquad \rho=10^{-3}, \label{eq:mse}
+\end{equation}
+which is convex in $(w,b)$ because $\hat y$ is affine in them. It is minimised by
+full-batch Adam from $w=0$, $b=0$ (step $0.01$, cosine decay), so there is no randomness
+(\code{ess/linear.py}, \code{loss="mse"}). Note~4 replaces the loss in \eqref{eq:mse} by one
+built from the scheduling problem and keeps model \eqref{eq:model} unchanged.
+
+\section{Random forest and the blend}
+A random forest is fitted on pooled rows $(i,h)$ with target $y_{i,h}$ and 21 columns: the
+hour, the weekday, the net-load forecast at hours $h-1,h,h+1$ and its gaps to yesterday's
+forecast and to the weekly mean, the price of hour $h$ on days $i-1$, $i-2$, $i-7$ and its
+weekly mean, day-level summaries, $\sigma_i$, and one constant placeholder. Settings: 200 trees, at least 5 samples per leaf,
+half of the features tried at each split, seed 0 (\code{ess/forest.py}). The deployed
+forecast is the plain average of the forest and the two linear models of Note~4:
+\begin{equation}
+\lamh_i=\tfrac13\bigl(\lamh_i^{\text{SPO+, lossless}}+\lamh_i^{\text{SPO+, lossy}}
++\lamh_i^{\text{forest}}\bigr).
+\end{equation}
+
+\section{What it earns}
+Walk-forward revenue (Note~1), plain LP, $\pm$ against the first row:
+\begin{center}
+\begin{tabular}{lrrr}
+\toprule
+forecast & price error & lossless & lossy\\
+\midrule
+7-day mean $\bar y$ (reference, no training) & 8.91 & 86{,}120 & 77{,}624\\
+linear model trained on \eqref{eq:mse}, 300 epochs & 5.64 & $86{,}501\pm174$ & $77{,}996\pm179$\\
+random forest & 5.54 & $85{,}928\pm329$ & $77{,}583\pm334$\\
+blend of the three & 7.15 & $86{,}698\pm136$ & $78{,}463\pm144$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Price error is the mean absolute out-of-fold error in \$/MWh.
+The forest has the lowest price error and earns no more than the untrained baseline:
+accuracy and revenue are different objectives, which is the reason for Note~4.
+\end{document}

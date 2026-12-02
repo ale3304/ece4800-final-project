@@ -1,0 +1,104 @@
+\input{preamble}
+\title{Note 3: the scheduling problem and the mixed-integer step}
+\begin{document}
+\maketitle
+\notice
+
+\section{The true problem}
+For one day, with $p_t$ the energy bought ($>0$) or sold ($<0$) in hour $t$ and $s_t$ the
+stored energy at its start, the handout's model is
+\begin{equation}
+s_{t+1}=s_t+\phi(p_t),\qquad \phi(p)=\eta\max\{p,0\}+\tfrac1\eta\min\{p,0\},\qquad
+0\le s_t\le\Smax,\quad \Pmin\le p_t\le\Pmax , \label{eq:true}
+\end{equation}
+with $\eta=1$ (lossless) or $\eta=0.95$ (lossy), $T=24$, $\Smax=5$, $\Pmax=-\Pmin=2.5$. Given
+a forecast $\lamh$ the scheduler wants $\max_p-\lamh\T p$ subject to \eqref{eq:true}. For
+$\eta<1$ the function $\phi$ is piecewise linear with slopes $\eta<1/\eta$, so the equality
+in \eqref{eq:true} is not affine and the feasible set of schedules is not convex.
+
+\section{Charge/discharge form}
+Split $p_t=c_t-d_t$ with charge $c_t\ge0$ and discharge $d_t\ge0$:
+\begin{equation}
+\begin{aligned}
+\max_{c,d,s}\quad & -\lamh\T(c-d)\\
+\text{s.t.}\quad & s_{t+1}=s_t+\eta\,c_t-\tfrac1\eta\,d_t,\qquad s_1 \text{ given},\\
+& 0\le s_t\le\Smax,\qquad 0\le c_t\le\Pmax,\qquad 0\le d_t\le-\Pmin .
+\end{aligned}\label{eq:lp}
+\end{equation}
+This is a linear program. For $\eta=1$ it is exactly the true problem. For $\eta<1$ it
+agrees with \eqref{eq:true} whenever $c_t d_t=0$ for all $t$, since then
+$\eta c_t-d_t/\eta=\phi(c_t-d_t)$. Every true schedule gives such a pair
+$(c,d)=(\max\{p,0\},\max\{-p,0\})$, so \eqref{eq:lp} is a \emph{relaxation}: it also allows
+hours with $c_t>0$ and $d_t>0$, which a real battery cannot do.
+
+\section{When the relaxation is exact}
+Charging $1$~MWh while discharging $\eta^2$~MWh leaves the stored energy unchanged,
+$\eta\cdot1-\tfrac1\eta\cdot\eta^2=0$, but buys $1-\eta^2\approx0.10$~MWh that is lost as
+heat.
+\begin{proposition}
+If $\lamh_t\ge0$ for all $t$, problem \eqref{eq:lp} has an optimal solution with
+$c_t d_t=0$ for all $t$, and it is optimal for the true lossy problem.
+\end{proposition}
+\begin{proof}
+Take an hour with $c_t>0$ and $d_t>0$ and lower them together in the ratio $1:\eta^2$ until
+one is zero. The stored energy is unchanged, so all constraints still hold, and the net
+purchase $c_t-d_t$ falls, so at a price $\lamh_t\ge0$ the objective does not get worse. The
+result obeys \eqref{eq:true}, and \eqref{eq:lp} allows everything \eqref{eq:true} allows.
+\end{proof}
+If $\lamh_t<0$ the opposite holds: the wasted energy is \emph{paid for}, so the LP overlaps
+charge and discharge as far as the power limits allow and returns a schedule that is not
+physically possible. This is the nonconvexity analysed by Al Taha and Bitar
+(arXiv:2403.14010). With the deployed forecast, 126 of the 275 validation days have a
+negative forecast price and on 117 of them the LP solution overlaps.
+
+\section{The mixed-integer step}
+Add one binary per hour, $z_t=1$ meaning ``hour $t$ may charge'':
+\begin{equation}
+c_t\le\Pmax\,z_t,\qquad d_t\le-\Pmin\,(1-z_t),\qquad z_t\in\{0,1\},\qquad t=1,\dots,T.
+\label{eq:milp}
+\end{equation}
+Then $c_t d_t=0$ in every hour, so \eqref{eq:lp} with \eqref{eq:milp} \emph{is} the true
+problem: a mixed-integer linear program with 24 binaries. The code solves \eqref{eq:lp}
+first and adds \eqref{eq:milp} only if $\min\{c_t,d_t\}>10^{-6}$ for some $t$
+(\code{ess/optimize.py}, \code{solve\_schedule}; HiGHS through CVXPY). Lossy revenue on the
+validation days with the deployed forecast, $\pm$ against the first row:
+\begin{center}
+\begin{tabular}{lr}
+\toprule
+LP, then \eqref{eq:milp} when the LP overlaps (deployed) & 78{,}463\\
+LP, then fix each hour's direction to the sign of $c_t-d_t$ and solve the LP again & $77{,}944\pm89$\\
+LP only, overlap removed by the repair step & $77{,}589\pm112$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Robust term}
+The forecast is wrong by $e=\lam-\lamh$. Guarding against every error in the box
+$|e_t|\le\delta_t$ gives a max--min problem whose inner minimum has a closed form:
+\begin{equation}
+\max_{p}\ \min_{|e_t|\le\delta_t}\ -(\lamh+e)\T p
+\;=\;\max_{p}\ -\lamh\T p-\sum_{t}\delta_t|p_t|,
+\qquad |p_t|=c_t+d_t \ \text{ when } c_t d_t=0 .
+\end{equation}
+So the robust problem is \eqref{eq:lp} with objective $-(\lamh+\delta)\T c+(\lamh-\delta)\T d$:
+the battery buys at $\lamh_t+\delta_t$ and sells at $\lamh_t-\delta_t$, and an hour is traded
+only if its price advantage exceeds that spread. It is still a linear program. The radius
+is $\delta_t=\kappa\,\sigma_i\,\bar\delta_t$ with $\sigma_i$ the day's price scale (Note~2)
+and $\bar\delta_t$ the per-hour out-of-fold error (Note~1). Deployed: $\kappa=0.1$ for the
+lossless battery and $\kappa=0$ (plain LP) for the lossy one. Lossless walk-forward revenue
+is $86{,}698$ with the plain LP and $86{,}728\pm79$ with $\kappa=0.1$, so the robust term is
+not a measurable gain on these days.
+
+\section{Repair: feasibility under the true dynamics}
+Whatever the solver returns is passed hour by hour through the true dynamics with a
+margin $\varepsilon=10^{-6}$ inside every bound:
+\begin{equation}
+p_t\leftarrow\min\bigl\{\max\{p_t,\ \ell_t\},\ u_t\bigr\},\qquad
+u_t=\min\Bigl\{\Pmax-\varepsilon,\ \tfrac{\Smax-\varepsilon-s_t}{\eta}\Bigr\},\quad
+\ell_t=\max\bigl\{\Pmin+\varepsilon,\ -\eta\,(s_t-\varepsilon)\bigr\},
+\end{equation}
+then $s_{t+1}=s_t+\phi(p_t)$. Since $\ell_t\le0\le u_t$ the output satisfies \eqref{eq:true}
+for any input and any $s_1\in[0,\Smax]$ (\code{ess/battery.py}, \code{repair}). If CVXPY
+fails, the same LP and MILP are solved with SciPy (\code{ess/fallback\_lp.py}); if that
+fails too the schedule is all zeros, which is always feasible.
+\end{document}
