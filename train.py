@@ -1,10 +1,11 @@
-"""Fit the final model on all released training data and write artifacts/.
+"""Fit the final models on all released training data and write artifacts/.
 
     python train.py
 
-  correctors.npz   weights of the linear price model (ess/linear.py)
+  correctors.npz   the two SPO+-trained linear models (trained through the lossless and
+                   the lossy scheduling LP)
 
-Deterministic: the linear model has no randomness.
+Deterministic: the linear models have no randomness.
 """
 import os
 import time
@@ -15,7 +16,7 @@ from ess.linear import LinearCorrector
 
 
 def fit_models(X, P, cfg):
-    return [LinearCorrector(**cfg["linear"]).fit(X, P)]
+    return [LinearCorrector(lossy=lossy, **cfg["linear"]).fit(X, P) for lossy in (False, True)]
 
 
 def save(corrs, out_dir):
