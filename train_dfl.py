@@ -12,7 +12,8 @@ Pipeline
      where w*(.) is the battery schedule optimal for the given prices. Each training day
      gets a random initial energy in [0, S_MAX] (the evaluator carries energy over between
      days) and the same value for leftover energy that the scheduler uses at run time.
-     We use Adam on mini-batches with weight decay towards the warm start. To reduce noise,
+     Only 432 weights are trained (hour h uses its own hourly inputs plus the day-level
+     inputs; see hour_mask). We use Adam on mini-batches with weight decay towards the warm start. To reduce noise,
      the weights are averaged over the last half of training and over N_SEEDS runs.
      LR, decay, epochs and averaging were fixed by an experiment scored on the final
      model's inner validation months (Feb, May, Aug, Nov).
@@ -49,7 +50,18 @@ EPOCHS = 80           # the returned weights are the mean over the last half of 
 N_SEEDS = 5           # and over this many independent runs
 LR = 0.02
 BATCH = 32
-WEIGHT_DECAY = 0.1    # pulls W back towards the warm start
+WEIGHT_DECAY = 1e-3   # pulls W back towards the warm start
+
+
+def hour_mask():
+    """Which weights may be nonzero: hour h uses only hour h's hourly features (7 groups of 24)
+    plus the day-level features (the last 10). 432 weights instead of 4,296 (less overfitting)."""
+    M = np.ones((178, 24))
+    M[:168] = np.tile(np.eye(24), (7, 1))
+    return M
+
+
+MASK = hour_mask()
 SEED = 0
 
 
@@ -94,7 +106,7 @@ def train_spo(params0, X, Y, past_pr, lossy, q, rng):
             w_true = solve_relaxed(Yb, s0, v_batch, e_in, e_out)
             w_spo = solve_relaxed(2 * C - Yb, s0, v_batch, e_in, e_out)
             G = 2 * (w_true - w_spo) / len(batch)
-            gW = Zb.T @ G + WEIGHT_DECAY * (W - W0)
+            gW = (Zb.T @ G + WEIGHT_DECAY * (W - W0)) * MASK
             gb = G.sum(0)
             step += 1
             for P, g, m, vv in ((W, gW, mW, vW), (b, gb, mb, vb)):

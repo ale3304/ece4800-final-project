@@ -1,25 +1,25 @@
 
 === lossy: nested CV, test-month revenue ($) ===
 month           naive       mse_ridge  dfl_from_ridge  dfl_from_naive    dfl_selected     bound   lam start  q    trained
-    1            9200            8550            8683            9042            9042     10419    10 naive 0.00 True
-    2            7498            7487            7835            7728            7728      8207   100 naive 0.00 True
-    3           12055           11663           11902           12194           12194     13454   100 naive 0.35 True
-    4           12161           12414           12384           12404           12404     13962   100 naive 0.20 True
-    5            9351            9551            9621            9650            9650     10758   100 naive 0.00 True
-    6            6741            6817            6872            7027            7027      7597   100 naive 0.35 True
-    7           12145           10656           11180           12165           12165     12676    10 naive 0.20 True
-    8            9038            8724            8758            9136            9136      9333   100 naive 0.00 True
-    9           10423           10244           10414           10520           10520     10781   100 naive 0.35 True
-   10            7091            6775            7159            7212            7212      7755   100 naive 0.20 True
-   11            6458            6413            6558            6604            6604      6942   100 naive 0.00 True
-   12            4572            4599            4729            4705            4705      4931   100 naive 0.35 True
-total          106733          103891          106095          108385          108385    116813
-% bnd           91.37           88.94           90.82           92.79           92.79
-RMSE            15.31           12.73           13.31           14.29           14.29  (mean of months)
+    1            9200            8550            8686            9217            9217     10419    10 naive 0.00 True
+    2            7498            7487            7784            7793            7793      8207   100 naive 0.00 True
+    3           12055           11663           11774           12272           12272     13454   100 naive 0.35 True
+    4           12161           12414           12412           12372           12372     13962   100 naive 0.20 True
+    5            9351            9551            9685            9615            9615     10758   100 naive 0.00 True
+    6            6741            6817            6792            7042            7042      7597   100 naive 0.35 True
+    7           12145           10656           11085           12312           12312     12676    10 naive 0.20 True
+    8            9038            8724            9075            9170            9170      9333   100 naive 0.00 True
+    9           10423           10244           10346           10563           10563     10781   100 naive 0.35 True
+   10            7091            6775            7038            7181            7181      7755   100 naive 0.20 True
+   11            6458            6413            6539            6624            6624      6942   100 naive 0.00 True
+   12            4572            4599            4758            4734            4734      4931   100 naive 0.35 True
+total          106733          103891          105974          108896          108896    116813
+% bnd           91.37           88.94           90.72           93.22           93.22
+RMSE            15.31           12.73           13.37           13.97           13.97  (mean of months)
 paired differences: total $, months won/tied/lost, 95% month-bootstrap interval
-  dfl_from_ridge - mse_ridge:    2204  11/0/1  [1207, 3299]
-  dfl_from_naive - naive    :    1652  11/0/1  [797, 2411]
-    dfl_selected - mse_ridge:    4494  11/0/1  [2426, 7395]
-    dfl_selected - naive    :    1652  11/0/1  [797, 2411]
+  dfl_from_ridge - mse_ridge:    2083  10/0/2  [1240, 2991]
+  dfl_from_naive - naive    :    2163  12/0/0  [1630, 2688]
+    dfl_selected - mse_ridge:    5005  11/0/1  [2640, 8249]
+    dfl_selected - naive    :    2163  12/0/0  [1630, 2688]
 final model: start=naive lam=100.0 q=0.35 trained=True
-time 1414s
+time 1462s
