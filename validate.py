@@ -1,0 +1,90 @@
+"""Walk-forward validation: closed-loop revenue of each forecaster on days it was not fitted on.
+
+    python validate.py            # table from cached forecasts (fits what is missing)
+    python validate.py --refit    # refit every model
+
+Split. Days are in chronological order and neighbouring days are strongly correlated, so a
+random K-fold split would let a model train on days after the ones it is tested on.
+Instead January-March is always training data and each later calendar month is forecast by
+models fitted only on the days before it (expanding window, one day dropped at the
+boundary). That gives 275 validation days, April-December.
+
+Scoring. The validation days are run as ONE closed loop under the true battery dynamics:
+the battery starts full and stored energy carries from day to day, as in the evaluator.
+`±` is one standard error of a row's gap to the reference row, from the daily differences.
+Out-of-fold forecasts are cached in results/oof/.
+"""
+import os
+import sys
+import numpy as np
+
+from ess import battery as B
+from ess.data import ROOT, build_dataset, load_config, SL_PAST_PR
+from ess.linear import LinearCorrector
+from ess.optimize import solve_schedule
+
+FIRST_VAL_ROW = 91          # April 1: the first three months are always training data
+OOF = os.path.join(ROOT, "results", "oof")
+
+
+def models(cfg):
+    """The forecasters to validate, by name."""
+    return {"linear": lambda: LinearCorrector(**cfg["linear"])}
+
+
+def month_folds(months, first=FIRST_VAL_ROW):
+    """List of (train_rows, val_rows), one fold per calendar month from row `first` on."""
+    folds, start = [], first
+    while start < len(months):
+        end = start
+        while end < len(months) and months[end] == months[start]:
+            end += 1
+        folds.append((np.arange(0, start - 1), np.arange(start, end)))
+        start = end
+    return folds
+
+
+def walk_forward(X, P, refit=False):
+    """Out-of-fold forecasts {name: N x 24}; NaN on the rows that are never validated."""
+    out = {}
+    os.makedirs(OOF, exist_ok=True)
+    for name, make in models(load_config()).items():
+        path = os.path.join(OOF, f"{name}.npy")
+        if refit or not os.path.exists(path):
+            pred = np.full(P.shape, np.nan)
+            for tr, va in month_folds(X[:, 0].astype(int)):
+                pred[va] = make().fit(X[tr], P[tr]).predict(X[va])
+            np.save(path, pred)
+        out[name] = np.load(path)
+    return out
+
+
+def simulate(pred, prices, lossy):
+    """Daily revenue of planning on `pred` over consecutive days."""
+    s, rev = B.S_MAX, np.zeros(len(prices))
+    for i in range(len(prices)):
+        p = solve_schedule(pred[i], s, lossy)
+        assert B.is_feasible(p, s, lossy), f"infeasible schedule on day {i}"
+        rev[i] = B.revenue(p, prices[i])
+        s = B.trajectory(p, s, lossy)[-1]
+    return rev
+
+
+def main():
+    X, P = build_dataset()
+    oof = walk_forward(X, P, "--refit" in sys.argv)
+    va = np.arange(FIRST_VAL_ROW, len(X))
+    rows = {"7-day mean of past prices (reference)": X[:, SL_PAST_PR].reshape(len(X), 7, 24).mean(1), **oof}
+    daily = {(n, l): simulate(f[va], P[va], l) for n, f in rows.items() for l in (False, True)}
+    ref = next(iter(rows))
+    print(f"walk-forward, {len(va)} days, total revenue in dollars\n{'forecast':40s} {'lossless':>16s} {'lossy':>16s}")
+    for n in rows:
+        cells = []
+        for l in (False, True):
+            se = (daily[n, l] - daily[ref, l]).std(ddof=1) * np.sqrt(len(va))
+            cells.append(f"{daily[n, l].sum():,.0f}" + (f" ± {se:,.0f}" if se > 0 else ""))
+        print(f"{n:40s} {cells[0]:>16s} {cells[1]:>16s}")
+
+
+if __name__ == "__main__":
+    main()
