@@ -3,7 +3,6 @@
 import os
 import json
 import numpy as np
-import pandas as pd
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
@@ -39,6 +38,7 @@ def _to_days(df):
 
 # 7 days of history + the training year, as per-day arrays
 def load_days(data_dir=DATA_DIR):
+    import pandas as pd     # training only; the schedulers must import without it
     hist = _to_days(pd.read_csv(os.path.join(data_dir, "initial_history.csv")))
     train = _to_days(pd.read_csv(os.path.join(data_dir, "training_data.csv")))
     days = {k: np.concatenate([hist[k], train[k]]) for k in train}

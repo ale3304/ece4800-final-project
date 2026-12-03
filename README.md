@@ -45,9 +45,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python local_evaluator.py   # evaluator loop on the training year (in-sample)
 ```
 
-At run time the schedulers need `numpy`, `scipy`, `pandas`, `cvxpy` and, for the forest,
-`scikit-learn` and `joblib`; `torch` is used for training only. If the forest cannot be
-loaded the forecast uses the linear models; if CVXPY fails the scheduler uses SciPy's HiGHS.
+At run time the schedulers need `numpy`, `scipy`, `cvxpy` and, for the forest,
+`scikit-learn` and `joblib`; `pandas` and `torch` are used for training only. If the forest
+cannot be loaded the forecast uses the linear models; if no fitted model can be loaded it
+uses the 7-day mean of past prices; if CVXPY fails the scheduler uses SciPy's HiGHS.
 No network access, no files outside this folder.
 
 Random seeds: the forest uses seed 0 (`config.json`). The linear models are trained

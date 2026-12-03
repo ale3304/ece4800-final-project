@@ -19,22 +19,33 @@ def _warn(msg):
     print(f"[ess] WARNING: {msg}", file=sys.stderr)
 
 
-def _load():
-    if _STATE:
-        return _STATE
-    _STATE["cfg"] = load_config()
-    z = np.load(os.path.join(ART, "correctors.npz"))
-    _STATE["corr"] = [dict(W=z[f"W{k}"], b=z[f"b{k}"], mu=z[f"mu{k}"], sd=z[f"sd{k}"])
-                      for k in range(int(z["n"]))]
-    _STATE["delta_unit"] = z["delta_unit"]
+def _try(what, fn, default):
     try:
-        import joblib
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            _STATE["forest"] = joblib.load(os.path.join(ART, "forest.joblib"))
-    except Exception as ex:                      # scikit-learn missing or incompatible version
-        _warn(f"random forest unavailable ({type(ex).__name__}: {ex}); using linear models only")
-        _STATE["forest"] = None
+        return fn()
+    except Exception as ex:
+        _warn(f"{what} unavailable ({type(ex).__name__}: {ex})")
+        return default
+
+
+def _correctors():
+    z = np.load(os.path.join(ART, "correctors.npz"))
+    return [dict(W=z[f"W{k}"], b=z[f"b{k}"], mu=z[f"mu{k}"], sd=z[f"sd{k}"])
+            for k in range(int(z["n"]))], z["delta_unit"]
+
+
+def _forest():
+    import joblib
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return joblib.load(os.path.join(ART, "forest.joblib"))
+
+
+# each piece loads on its own, so a missing file costs that piece and not the whole schedule
+def _load():
+    if not _STATE:
+        _STATE["cfg"] = _try("config.json", load_config, {})
+        _STATE["corr"], _STATE["delta_unit"] = _try("linear models", _correctors, ([], None))
+        _STATE["forest"] = _try("random forest", _forest, None)
     return _STATE
 
 
@@ -76,8 +87,9 @@ def schedule(lossy, month, day, weekday, initial_energy, days_remaining, net_loa
         x = pack_raw(month, day, weekday, net_load_forecast, past_net_load_forecasts,
                      past_realized_net_load, past_realized_da_prices)
         lam = forecast(x)
-        kappa = float(st["cfg"]["kappa_lossy" if lossy else "kappa_lossless"])
-        delta = kappa * scales(x)[1][0] * st["delta_unit"] if kappa > 0 else None
+        kappa = float(st["cfg"].get("kappa_lossy" if lossy else "kappa_lossless", 0.0))
+        robust = kappa > 0 and st["delta_unit"] is not None
+        delta = kappa * scales(x)[1][0] * st["delta_unit"] if robust else None
         p = _optimize(lam, s0, lossy, delta)
     except Exception as ex:
         _warn(f"scheduler failed ({type(ex).__name__}: {ex}); returning the zero schedule")
