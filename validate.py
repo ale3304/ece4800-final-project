@@ -1,19 +1,6 @@
-"""Walk-forward validation: closed-loop revenue of each forecaster on days it was not fitted on.
-
-    python validate.py            # table from cached forecasts (fits what is missing)
-    python validate.py --refit    # refit every model
-
-Split. Days are in chronological order and neighbouring days are strongly correlated, so a
-random K-fold split would let a model train on days after the ones it is tested on.
-Instead January-March is always training data and each later calendar month is forecast by
-models fitted only on the days before it (expanding window, one day dropped at the
-boundary). That gives 275 validation days, April-December.
-
-Scoring. The validation days are run as ONE closed loop under the true battery dynamics:
-the battery starts full and stored energy carries from day to day, as in the evaluator.
-`±` is one standard error of a row's gap to the reference row, from the daily differences.
-Out-of-fold forecasts are cached in results/oof/ (train.py uses them for the error radius).
-"""
+# Walk-forward validation: each month from April is forecast by models fitted on the days
+# before it, and the 275 validation days are run as one closed loop.
+#   python validate.py [--refit]
 import os
 import sys
 import numpy as np
@@ -25,19 +12,18 @@ from ess.forest import Forest
 from ess.linear import LinearCorrector
 from ess.optimize import solve_schedule
 
-FIRST_VAL_ROW = 91          # April 1: the first three months are always training data
+FIRST_VAL_ROW = 91          # April 1
 OOF = os.path.join(ROOT, "results", "oof")
 
 
 def models(cfg):
-    """The forecasters to validate, by name."""
     return {"spo_lossless": lambda: LinearCorrector(lossy=False, **cfg["linear"]),
             "spo_lossy": lambda: LinearCorrector(lossy=True, **cfg["linear"]),
             "forest": lambda: Forest(cfg["seed"], **cfg["forest"])}
 
 
+# (train_rows, val_rows) per calendar month, one day dropped at the boundary
 def month_folds(months, first=FIRST_VAL_ROW):
-    """List of (train_rows, val_rows), one fold per calendar month from row `first` on."""
     folds, start = [], first
     while start < len(months):
         end = start
@@ -48,8 +34,8 @@ def month_folds(months, first=FIRST_VAL_ROW):
     return folds
 
 
+# out-of-fold forecasts {name: N x 24}, cached in results/oof/; NaN where never validated
 def walk_forward(X, P, refit=False):
-    """Out-of-fold forecasts {name: N x 24}; NaN on the rows that are never validated."""
     out = {}
     os.makedirs(OOF, exist_ok=True)
     for name, make in models(load_config()).items():
@@ -63,8 +49,8 @@ def walk_forward(X, P, refit=False):
     return out
 
 
+# daily revenue of planning on pred, stored energy carried between days
 def simulate(pred, prices, lossy, delta=None):
-    """Daily revenue of planning on `pred` over consecutive days (delta: per-day error radius)."""
     s, rev = B.S_MAX, np.zeros(len(prices))
     for i in range(len(prices)):
         p = solve_schedule(pred[i], s, lossy, None if delta is None else delta[i])
@@ -82,8 +68,7 @@ def main():
     va = np.arange(FIRST_VAL_ROW, len(X))
     rows = {"7-day mean of past prices (reference)": X[:, SL_PAST_PR].reshape(len(X), 7, 24).mean(1), **oof}
     rows["blend of the three"] = blend = np.mean(list(oof.values()), axis=0)
-    # error radius of the robust LP for each fold: residuals of EARLIER folds only (the first
-    # fold has none and borrows its own)
+    # robust-LP error radius per fold, from earlier folds only (the first borrows its own)
     sc = scales(X)[1]
     resid = np.abs(P - blend) / sc[:, None]
     unit = np.zeros(P.shape)
@@ -98,6 +83,7 @@ def main():
     for n in list(rows) + ["blend, deployed scheduler"]:
         cells = []
         for l in (False, True):
+            # standard error of the gap to the reference row
             se = (daily[n, l] - daily[ref, l]).std(ddof=1) * np.sqrt(len(va))
             cells.append(f"{daily[n, l].sum():,.0f}" + (f" ± {se:,.0f}" if se > 0 else ""))
         print(f"{n:40s} {cells[0]:>16s} {cells[1]:>16s}")

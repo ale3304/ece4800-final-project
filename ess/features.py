@@ -1,15 +1,8 @@
-"""Features built from the raw scheduler inputs (layout in data.py).
-
-Everything is expressed relative to the trailing 7-day window the evaluator hands us:
-prices are centred and scaled by the window's price level and spread, net load by the
-window's forecast level and spread. Targets are scaled the same way, so a model learns
-"how does today's price shape differ from last week's", which carries over to a test
-period whose price level differs from the training year.
-"""
+# Features from the raw inputs, scaled by the level and spread of the trailing 7-day window.
 import numpy as np
 from .data import SL_CAL, SL_FC, SL_PAST_FC, SL_PAST_NL, SL_PAST_PR
 
-MIN_PRICE_SCALE = 1.0   # $/MWh floor on the price scale (the training year's minimum is 6.9)
+MIN_PRICE_SCALE = 1.0   # $/MWh
 
 
 def split_raw(X):
@@ -21,27 +14,21 @@ def split_raw(X):
                 ppr=X[:, SL_PAST_PR].reshape(n, 7, 24))
 
 
+# per-day price centre (median of the past week) and scale (mean absolute deviation)
 def scales(X):
-    """Per-day price centre (median of the past week's 168 prices) and scale (their mean
-    absolute deviation, far less sensitive to price spikes than the standard deviation)."""
     flat = split_raw(X)["ppr"].reshape(len(np.atleast_2d(X)), -1)
     center = np.median(flat, axis=1)
     return center, np.maximum(np.mean(np.abs(flat - center[:, None]), axis=1), MIN_PRICE_SCALE)
 
 
+# per-day mean and spread of the past week's net-load forecasts
 def _net_load_scale(r):
-    """Per-day centre and spread of the past week's net-load forecasts."""
     flat = r["pfc"].reshape(len(r["fc"]), -1)
     return flat.mean(1), np.maximum(flat.std(1), 500.0)
 
 
+# linear model: n x 24 x 15 (7 lagged prices, 5 net-load terms, 3 day summaries)
 def local_features(X):
-    """Features of each target hour for the linear model: n x 24 x 15.
-
-    Per hour: that hour's price on each of the past 7 days (7), five net-load terms (today's
-    forecast, its gap to the weekly mean and to yesterday's forecast, its slope, yesterday's
-    forecast error) and three day-level summaries.
-    """
     r = split_raw(X)
     pc, ps = scales(X)
     nc, ns = _net_load_scale(r)
@@ -57,8 +44,8 @@ def local_features(X):
     return np.concatenate([lag, nl, np.repeat(day[:, None, :], 24, axis=1)], axis=2)
 
 
+# forest: one row per (day, hour), (n*24) x 21
 def hour_features(X):
-    """One row per (day, hour) for the random forest: (n*24) x 21."""
     r = split_raw(X)
     n = len(r["fc"])
     pc, ps = [a[:, None] for a in scales(X)]

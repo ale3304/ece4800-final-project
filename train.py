@@ -1,15 +1,5 @@
-"""Fit the final models on all released training data and write artifacts/.
-
-    python train.py
-
-  correctors.npz   the two SPO+-trained linear models (trained through the lossless and
-                   the lossy scheduling LP) and the per-hour error radius of the robust LP
-  forest.joblib    the random forest
-
-The error radius is the per-hour mean absolute error of the blend's WALK-FORWARD forecasts
-(validate.py), in price-scale units; in-sample errors would be far too small.
-Deterministic: seed 0 for the forest; the linear models have no randomness.
-"""
+# Fit the final models on all training data -> artifacts/correctors.npz, artifacts/forest.joblib.
+#   python train.py
 import os
 import time
 import joblib
@@ -27,6 +17,7 @@ def fit_models(X, P, cfg):
     return corrs, Forest(cfg["seed"], **cfg["forest"]).fit(X, P)
 
 
+# per-hour error of the walk-forward blend (in-sample error would be too small)
 def error_radius(X, P):
     blend = np.mean(list(walk_forward(X, P).values()), axis=0)
     ok = np.isfinite(blend).all(1)

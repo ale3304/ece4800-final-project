@@ -1,11 +1,4 @@
-"""SciPy-only scheduler (HiGHS through scipy.optimize) used when CVXPY is unavailable or fails.
-
-Solves the nominal / box-robust problem of optimize.py:
-    min  (lam + delta)^T c - (lam - delta)^T d
-    s.t. s_{t+1} = s_t + eta*c_t - d_t/eta,  0 <= s <= S_MAX,  0 <= c, d <= 2.5
-and, for the lossy battery, adds one binary per hour (no simultaneous charge and discharge)
-when the relaxation is not exact.
-"""
+# SciPy version of optimize.py (linprog + milp), used when CVXPY is unavailable or fails.
 import numpy as np
 from scipy import sparse
 from scipy.optimize import linprog, milp, LinearConstraint, Bounds
@@ -13,8 +6,8 @@ from scipy.optimize import linprog, milp, LinearConstraint, Bounds
 from .battery import S_MAX, P_MIN, P_MAX, eta as _eta, repair
 
 
+# rows s_{t+1} - s_t - e*c_t + d_t/e = 0 over [c (H), d (H), s_1..s_H]
 def _dynamics(H, e):
-    """Rows s_{t+1} - s_t - e*c_t + d_t/e = 0 over variables [c (H), d (H), s_1..s_H]."""
     A = sparse.lil_matrix((H, 3 * H))
     for t in range(H):
         A[t, t], A[t, H + t], A[t, 2 * H + t] = -e, 1.0 / e, 1.0

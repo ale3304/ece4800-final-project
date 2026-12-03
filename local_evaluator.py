@@ -1,14 +1,5 @@
-"""Local copy of the evaluator loop (handout Section 5).
-
-    python local_evaluator.py                         # both batteries on the training year
-    python local_evaluator.py --data some.csv --history hist.csv --days 60
-
-Calls schedule_lossless / schedule_lossy exactly like Gradescope will: nine arguments,
-24x7 history matrices with yesterday in column 0, stored energy carried between days,
-feasibility checked under the true dynamics, run aborted on the first violation.
-NOTE: on the training year this is an in-sample score (the models were fitted on these
-days); use it to test plumbing, feasibility and runtime, not to estimate test revenue.
-"""
+# Local copy of the evaluator loop; on the training year the score is in-sample.
+#   python local_evaluator.py [--data some.csv --history hist.csv --days 60]
 import argparse
 import time
 import numpy as np

@@ -1,15 +1,6 @@
-"""Run-time entry point shared by schedule_lossless.py and schedule_lossy.py.
-
-Pipeline for one trading day:
-    evaluator inputs -> raw vector -> price forecast (average of two SPO+-trained linear
-    models and a random forest) -> LP over today's 24 hours (box-robust for the lossless
-    battery, mixed-integer step for the lossy one) -> hour-by-hour feasibility repair.
-
-Nothing here can make the run fail: every stage has a fallback, the last of which is the
-all-zero schedule (always feasible, zero revenue for that day).
-    forecast : full blend -> linear models only (pure NumPy) -> 7-day mean profile
-    optimizer: CVXPY -> SciPy/HiGHS -> zero schedule
-"""
+# Shared by schedule_lossless.py and schedule_lossy.py:
+# inputs -> price forecast (two SPO+ linear models + forest) -> LP -> feasibility repair.
+# Every stage falls back to something simpler; the last resort is the zero schedule.
 import os
 import sys
 import warnings
@@ -47,8 +38,8 @@ def _load():
     return _STATE
 
 
+# 24 prices in $/MWh; falls back to the linear models, then the 7-day mean
 def forecast(x):
-    """24-hour price forecast in $/MWh for one raw input vector."""
     st = _load()
     parts = []
     try:
