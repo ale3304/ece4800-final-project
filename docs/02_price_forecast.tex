@@ -77,11 +77,14 @@ hour, the weekday, the net-load forecast at hours $h-1,h,h+1$ and its gaps to ye
 forecast and to the weekly mean, the price of hour $h$ on days $i-1$, $i-2$, $i-7$ and its
 weekly mean, day-level summaries, $\sigma_i$, and one constant placeholder. Settings: 200 trees, at least 5 samples per leaf,
 half of the features tried at each split, seed 0 (\code{ess/forest.py}). The deployed
-forecast is the plain average of the forest and the two linear models of Note~4:
+forecast is the plain average of three methods: the linear model and the neural net of
+Note~4, each as a pair trained through the lossless and the lossy LP, and the forest:
 \begin{equation}
-\lamh_i=\tfrac13\bigl(\lamh_i^{\text{SPO+, lossless}}+\lamh_i^{\text{SPO+, lossy}}
-+\lamh_i^{\text{forest}}\bigr).
+\lamh_i=\tfrac13\Bigl(\tfrac12\bigl(\lamh_i^{\text{lin, lossless}}+\lamh_i^{\text{lin, lossy}}\bigr)
++\tfrac12\bigl(\lamh_i^{\text{net, lossless}}+\lamh_i^{\text{net, lossy}}\bigr)
++\lamh_i^{\text{forest}}\Bigr).
 \end{equation}
+Note~4 gives the reasons for averaging and for equal weights.
 
 \section{What it earns}
 Walk-forward revenue (Note~1), plain LP, $\pm$ against the first row:
@@ -93,7 +96,7 @@ forecast & price error & lossless & lossy\\
 7-day mean $\bar y$ (reference, no training) & 8.91 & 86{,}120 & 77{,}624\\
 linear model trained on \eqref{eq:mse}, 300 epochs & 5.64 & $86{,}501\pm174$ & $77{,}996\pm179$\\
 random forest & 5.54 & $85{,}928\pm329$ & $77{,}583\pm334$\\
-blend of the three & 7.15 & $86{,}698\pm136$ & $78{,}463\pm144$\\
+average of the three methods (Note~4) & 8.32 & $86{,}784\pm134$ & $78{,}462\pm150$\\
 \bottomrule
 \end{tabular}
 \end{center}

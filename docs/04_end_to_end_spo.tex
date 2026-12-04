@@ -92,8 +92,60 @@ its cost vector, warm-started from the previous basis. On a day with tied prices
 has several optimal plans; $\pstar(\lam_i)$ is recomputed every 10 epochs and the solver
 may then return another of them.
 
+\section{A nonlinear model under the same loss}
+The linear model has one slope vector for all 24 hours and no interactions between
+features. A second model keeps the features, the baseline and the loss, and replaces
+$\tilde z\T w$ by a network with one hidden layer of 16 units:
+\begin{equation}
+\hat y_{i,h}=\bar y_{i,h}+v\T\tanh\bigl(Au_{i,h}+a\bigr)+v_0+b_h,\qquad
+u_{i,h}=\bigl(\tilde z_{i,h},\ \sin\tfrac{2\pi h}{24},\ \cos\tfrac{2\pi h}{24},\
+\sin\tfrac{4\pi h}{24},\ \cos\tfrac{4\pi h}{24}\bigr)\in\R^{19}. \label{eq:net}
+\end{equation}
+The hour is an input, so the effect of a feature can change over the day and with the
+level of the other features. The output layer starts at zero ($v=0$, $v_0=0$, $b=0$), so
+training again starts at the 7-day mean. The loss is \eqref{eq:train} without the ridge
+term (Adam weight decay $10^{-3}$ instead), 120 full-batch steps; the subgradient $q_i$ of
+\eqref{eq:subgrad} is passed back through the network by the chain rule. $L$ is convex in
+$\lamh$, but $\lamh$ is no longer affine in the parameters, so the training problem is not
+convex and the result depends on the random initial $A$: the forecast is the average of
+three networks (seeds 0, 1, 2). As for the linear model, one is trained per feasible set
+(\code{ess/mlp.py}).
+
+\section{Averaging the methods}
+The deployed forecast averages the linear pair, the net pair and the forest (Note~2).
+\begin{itemize}
+\item \emph{What a forecast has to estimate.} For a plan $p$ fixed before prices are known,
+$\mathbb E[\lam\T p\mid x]=\mathbb E[\lam\mid x]\T p$: expected revenue depends on the
+prices only through their conditional mean, so the best plan given the inputs $x$ is
+$\pstar(\mathbb E[\lam\mid x])$. The forest estimates $\mathbb E[\lam\mid x]$ without
+assuming a functional form (piecewise constant in $x$, always inside the range of the
+training targets). The two SPO+ models instead look, inside a fixed model class, for the
+forecast with the smallest regret bound.
+\item \emph{The average is never worse than its average member.} $L$ is convex in $\lamh$,
+so by Jensen's inequality, for forecasts $\lamh^{(1)},\dots,\lamh^{(M)}$,
+\[
+L\Bigl(\tfrac1M\textstyle\sum_m\lamh^{(m)};\lam\Bigr)\ \le\ \tfrac1M\textstyle\sum_m L\bigl(\lamh^{(m)};\lam\bigr).
+\]
+Out of fold (walk-forward, lossless LP) the three methods have $L=87.7$, $113.0$ and
+$93.1$ dollars per day, mean $97.9$; their average has $88.9$.
+\item \emph{The gain grows with disagreement.} For squared error and equal weights,
+\[
+\Bigl(\tfrac1M\textstyle\sum_m\hat y^{(m)}-y\Bigr)^2=\tfrac1M\textstyle\sum_m\bigl(\hat y^{(m)}-y\bigr)^2
+-\tfrac1M\textstyle\sum_m\bigl(\hat y^{(m)}-\bar y^{\,\text{avg}}\bigr)^2 ,
+\]
+so the average gains exactly the spread of its members. Out of fold, the errors in the
+shape of the day (each day's mean error removed) of the linear and net pairs have
+correlation $0.96$ (same features, same loss); the forest's have $0.78$ with either. The forest is the member that disagrees.
+\item \emph{Equal weights.} Weights fitted on out-of-fold forecasts were tried: one weight
+per method, per hour, per block of hours, and per regime (weekend, high-spread weeks,
+weeks with negative prices). Fitted by SPO+ they came back near equal and earned the same
+within one standard error; fitted per hour, or by squared error, they earned less. A
+weight is one more parameter estimated from 275 days, and its estimation error cost more
+than it gained.
+\end{itemize}
+
 \section{What it earns}
-Same model, same features, two losses. Walk-forward revenue with the plain LP (Note~1),
+Same features, two models (linear and net), two losses. Walk-forward revenue with the plain LP (Note~1),
 $\pm$ against the first row; price error is the mean absolute out-of-fold error in \$/MWh.
 \begin{center}
 \begin{tabular}{lrrr}
@@ -105,6 +157,9 @@ squared error, 300 epochs (Note~2) & 5.64 & $86{,}501\pm174$ & $77{,}996\pm179$\
 SPO+ through the lossless LP & 10.74 & $86{,}523\pm135$ & $78{,}134\pm130$\\
 SPO+ through the lossy LP & 7.92 & $86{,}568\pm141$ & $78{,}261\pm157$\\
 average of the two SPO+ models & & $86{,}608\pm138$ & $78{,}272\pm140$\\
+net \eqref{eq:net}, SPO+ through the lossless LP & 15.59 & $86{,}774\pm150$ & $78{,}134\pm157$\\
+net \eqref{eq:net}, SPO+ through the lossy LP & 12.66 & $86{,}832\pm162$ & $78{,}389\pm171$\\
+average of the two nets & & $86{,}891\pm155$ & $78{,}431\pm162$\\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -112,5 +167,7 @@ The SPO+ models have a larger price error than the squared-error model and earn 
 as much. Taking the squared-error row as the reference instead, the two SPO+ rows are
 $86{,}523\pm151$ and $86{,}568\pm142$ (lossless) and $78{,}134\pm147$ and $78{,}261\pm136$
 (lossy): every gap is below two standard errors, so on this year the loss alone is not a
-measurable effect. The blend with the forest (Note~2) earns $86{,}698$ and $78{,}463$.
+measurable effect. The average of the three methods earns $86{,}784\pm134$ and
+$78{,}462\pm150$; without the net (linear pair $\tfrac23$, forest $\tfrac13$) it is
+$86{,}698\pm136$ and $78{,}463\pm144$.
 \end{document}
