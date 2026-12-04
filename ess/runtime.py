@@ -1,5 +1,5 @@
 # Shared by schedule_lossless.py and schedule_lossy.py:
-# inputs -> price forecast (two SPO+ linear models + forest) -> LP -> feasibility repair.
+# inputs -> price forecast (average of three methods) -> LP -> feasibility repair.
 # Every stage falls back to something simpler; the last resort is the zero schedule.
 import os
 import sys
@@ -7,7 +7,7 @@ import warnings
 import numpy as np
 
 from . import battery as B
-from . import linear, forest
+from . import linear, mlp, forest
 from .data import ROOT, pack_raw, load_config, SL_PAST_PR
 from .features import scales
 
@@ -33,6 +33,11 @@ def _correctors():
             for k in range(int(z["n"]))], z["delta_unit"]
 
 
+def _mlps():
+    z = np.load(os.path.join(ART, "mlp.npz"))
+    return [{a: z[f"{a}{k}"] for a in ("W1", "b1", "w2", "b2", "b", "mu", "sd")} for k in range(int(z["n"]))]
+
+
 def _forest():
     import joblib
     with warnings.catch_warnings():
@@ -45,28 +50,31 @@ def _load():
     if not _STATE:
         _STATE["cfg"] = _try("config.json", load_config, {})
         _STATE["corr"], _STATE["delta_unit"] = _try("linear models", _correctors, ([], None))
+        _STATE["mlp"] = _try("neural nets", _mlps, [])
         _STATE["forest"] = _try("random forest", _forest, None)
     return _STATE
 
 
-# 24 prices in $/MWh; falls back to the linear models, then the 7-day mean
+# 24 prices in $/MWh: average of the methods that loaded (linear pair, net pair, forest), else the 7-day mean
 def forecast(x):
     st = _load()
-    parts = []
-    try:
-        parts += [linear.predict(c, x)[0] for c in st["corr"]]
-    except Exception as ex:
-        _warn(f"linear model failed ({ex})")
+    methods = []
+    for what, models, predict in (("linear model", st["corr"], linear.predict), ("neural net", st["mlp"], mlp.predict)):
+        try:
+            if models:
+                methods.append(np.mean([predict(c, x)[0] for c in models], axis=0))
+        except Exception as ex:
+            _warn(f"{what} failed ({ex})")
     if st["forest"] is not None:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                parts.append(forest.predict(st["forest"], x)[0])
+                methods.append(forest.predict(st["forest"], x)[0])
         except Exception as ex:
             _warn(f"random forest failed ({ex})")
-    if not parts:
-        parts = [x[SL_PAST_PR].reshape(7, 24).mean(0)]
-    return np.mean(parts, axis=0)
+    if not methods:
+        methods.append(x[SL_PAST_PR].reshape(7, 24).mean(0))
+    return np.mean(methods, axis=0)
 
 
 def _optimize(lam, s0, lossy, delta):
