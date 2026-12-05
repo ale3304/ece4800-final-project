@@ -4,5 +4,7 @@
  "mlp": {"hidden": 16, "epochs": 120, "lr": 0.01, "wd": 0.001, "seeds": 3},
  "forest": {"n_estimators": 200, "min_samples_leaf": 5, "max_features": 0.5},
  "kappa_lossless": 0.1,
- "kappa_lossy": 0.0
+ "kappa_lossy": 0.0,
+ "refit_days": 14,
+ "refit_window": 365
 }

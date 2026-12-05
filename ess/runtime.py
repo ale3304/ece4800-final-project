@@ -1,5 +1,6 @@
 # Shared by schedule_lossless.py and schedule_lossy.py:
 # inputs -> price forecast (average of three methods) -> LP -> feasibility repair.
+# During a run the models are refitted every few days on the days seen (ess/online.py).
 # Every stage falls back to something simpler; the last resort is the zero schedule.
 import os
 import sys
@@ -10,6 +11,7 @@ from . import battery as B
 from . import linear, mlp, forest
 from .data import ROOT, pack_raw, load_config, SL_PAST_PR
 from .features import scales
+from .online import OnlineRefit
 
 ART = os.path.join(ROOT, "artifacts")
 _STATE = {}
@@ -55,11 +57,13 @@ def _load():
     return _STATE
 
 
-# 24 prices in $/MWh: average of the methods that loaded (linear pair, net pair, forest), else the 7-day mean
-def forecast(x):
-    st = _load()
+# 24 prices in $/MWh: average of the methods that loaded (linear pair, net pair, forest), else the 7-day mean;
+# st holds the models (the fitted artifacts by default, or the refitted ones of the run)
+def forecast(x, st=None):
+    st = _load() if st is None else st
     methods = []
     for what, models, predict in (("linear model", st["corr"], linear.predict), ("neural net", st["mlp"], mlp.predict)):
+        models = [c for c in models if c is not None]
         try:
             if models:
                 methods.append(np.mean([predict(c, x)[0] for c in models], axis=0))
@@ -75,6 +79,23 @@ def forecast(x):
     if not methods:
         methods.append(x[SL_PAST_PR].reshape(7, 24).mean(0))
     return np.mean(methods, axis=0)
+
+
+# the models to forecast with today: one OnlineRefit per battery, kept between calls;
+# refit_days = 0 in config.json, or any error, leaves the fitted artifacts in use
+def _models(lossy, st, month, day, days_remaining, x):
+    every = int(st["cfg"].get("refit_days", 0))
+    key = ("online", bool(lossy))
+    if every <= 0 or st.get(key, True) is None:
+        return st
+    try:
+        if key not in st:
+            st[key] = OnlineRefit(st, st["cfg"], every, int(st["cfg"].get("refit_window", 365)), _warn)
+        return st[key].day((int(month), int(day), int(days_remaining)), x)
+    except Exception as ex:
+        _warn(f"online refitting failed ({type(ex).__name__}: {ex}); using the fitted models")
+        st[key] = None
+        return st
 
 
 def _optimize(lam, s0, lossy, delta):
@@ -112,7 +133,7 @@ def schedule(lossy, month, day, weekday, initial_energy, days_remaining, net_loa
         past_fc = _fill(past_net_load_forecasts)
         x = pack_raw(month, day, weekday, _fill(net_load_forecast, past_fc), past_fc,
                      _fill(past_realized_net_load), _fill(past_realized_da_prices))
-        lam = forecast(x)
+        lam = forecast(x, _models(lossy, st, month, day, days_remaining, x))
         kappa = float(st["cfg"].get("kappa_lossy" if lossy else "kappa_lossless", 0.0))
         robust = kappa > 0 and st["delta_unit"] is not None
         delta = kappa * scales(x)[1][0] * st["delta_unit"] if robust else None
