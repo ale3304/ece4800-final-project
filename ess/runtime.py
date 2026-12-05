@@ -87,13 +87,31 @@ def _optimize(lam, s0, lossy, delta):
     return solve(lam, s0, lossy=lossy, delta=delta)
 
 
+# missing (NaN or infinite) inputs -> the same hour's mean over the matrix's other days
+# (and over extra, if given); an hour missing on every day takes the overall mean. A matrix
+# with nothing left stays missing, and the day falls through to the zero schedule.
+def _fill(m, extra=None):
+    m = np.array(m, dtype=float).reshape(B.T, -1)
+    m[~np.isfinite(m)] = np.nan
+    if not np.isnan(m).any():
+        return m
+    ref = m if extra is None else np.hstack([m, extra])
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")             # all-NaN slices
+        hour = np.nanmean(ref, axis=1)
+        hour = np.where(np.isnan(hour), np.nanmean(ref), hour)
+    _warn(f"{int(np.isnan(m).sum())} missing input value(s) filled")
+    return np.where(np.isnan(m), hour[:, None], m)
+
+
 def schedule(lossy, month, day, weekday, initial_energy, days_remaining, net_load_forecast,
              past_net_load_forecasts, past_realized_net_load, past_realized_da_prices):
     s0 = float(np.clip(float(np.asarray(initial_energy).ravel()[0]), 0.0, B.S_MAX))
     try:
         st = _load()
-        x = pack_raw(month, day, weekday, net_load_forecast, past_net_load_forecasts,
-                     past_realized_net_load, past_realized_da_prices)
+        past_fc = _fill(past_net_load_forecasts)
+        x = pack_raw(month, day, weekday, _fill(net_load_forecast, past_fc), past_fc,
+                     _fill(past_realized_net_load), _fill(past_realized_da_prices))
         lam = forecast(x)
         kappa = float(st["cfg"].get("kappa_lossy" if lossy else "kappa_lossless", 0.0))
         robust = kappa > 0 and st["delta_unit"] is not None
