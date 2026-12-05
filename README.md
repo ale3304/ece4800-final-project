@@ -60,6 +60,9 @@ At run time the schedulers need `numpy`, `scipy`, `cvxpy` and, for the forest,
 `scikit-learn` and `joblib`; `pandas` and `torch` are used for training only. If one of the
 three methods cannot be loaded the forecast averages the others; if none can be loaded it
 uses the 7-day mean of past prices; if CVXPY fails the scheduler uses SciPy's HiGHS.
+A missing (NaN or infinite) input value is replaced by the same hour's mean over the other
+days of that input (for today's net-load forecast, over the past forecasts); only if a
+past-week input is missing entirely does the day fall back to the zero schedule.
 No network access, no files outside this folder.
 
 Random seeds: the forest uses seed 0 (`config.json`); each neural net is the average of three
