@@ -22,10 +22,11 @@ def load_config():
         return json.load(f)
 
 
+# df: a pandas DataFrame or a dict of columns (read_csv)
 def _to_days(df):
-    n = len(df) // 24
-    assert len(df) == n * 24 and (df["hour"].values.reshape(n, 24) == np.arange(1, 25)).all()
-    g = lambda c: df[c].values.reshape(n, 24).astype(float)
+    n = len(df["hour"]) // 24
+    assert len(df["hour"]) == n * 24 and (np.asarray(df["hour"]).reshape(n, 24) == np.arange(1, 25)).all()
+    g = lambda c: np.asarray(df[c]).reshape(n, 24).astype(float)
     return {
         "month": g("month")[:, 0].astype(int),
         "day": g("day_of_month")[:, 0].astype(int),
@@ -36,11 +37,16 @@ def _to_days(df):
     }
 
 
+# CSV -> {column: array} with NumPy only, so the schedulers can read the data without pandas
+def read_csv(path):
+    a = np.genfromtxt(path, delimiter=",", names=True)
+    return {c: a[c] for c in a.dtype.names}
+
+
 # 7 days of history + the training year, as per-day arrays
 def load_days(data_dir=DATA_DIR):
-    import pandas as pd     # training only; the schedulers must import without it
-    hist = _to_days(pd.read_csv(os.path.join(data_dir, "initial_history.csv")))
-    train = _to_days(pd.read_csv(os.path.join(data_dir, "training_data.csv")))
+    hist = _to_days(read_csv(os.path.join(data_dir, "initial_history.csv")))
+    train = _to_days(read_csv(os.path.join(data_dir, "training_data.csv")))
     days = {k: np.concatenate([hist[k], train[k]]) for k in train}
     days["n_hist"] = len(hist["month"])
     return days

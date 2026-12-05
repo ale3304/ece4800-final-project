@@ -17,6 +17,14 @@ Each day the scheduler
    and discharge in the same hour;
 4. clips the result hour by hour under the true dynamics, so the output is always feasible.
 
+During an evaluation run the models are refitted as days go by (`ess/online.py`; the
+handout allows updating models from information the evaluator supplies). Each day's inputs
+are kept, and the next day's input carries that day's realized prices, so every day seen
+becomes a training row. Every 14 new rows (`refit_days` in `config.json`) the five models are
+refitted on the latest 365 days (training year + days seen, `refit_window`), one step per day
+so no call runs long: linear pair, net (lossless), net (lossy), forest. This is what the
+walk-forward validation below does monthly; frozen models would miss it.
+
 ## Layout
 
 | path | purpose |
@@ -28,8 +36,9 @@ Each day the scheduler
 | `ess/linear.py`, `ess/spo.py` | linear price model; SPO+ loss and its LP oracle |
 | `ess/mlp.py` | one-hidden-layer price model, same features and SPO+ loss |
 | `ess/forest.py` | random-forest price model |
+| `ess/online.py` | refitting the models during an evaluation run |
 | `ess/optimize.py`, `ess/fallback_lp.py` | scheduling LP / MILP in CVXPY; SciPy fallback |
-| `config.json` | seed, model settings, robustness radius |
+| `config.json` | seed, model settings, robustness radius, refit interval and window |
 | `validate.py`, `train.py`, `local_evaluator.py` | walk-forward validation, final fit, evaluator loop |
 | `artifacts/` | fitted models the schedulers load |
 | `data/` | the released CSVs |
@@ -57,12 +66,25 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
 At run time the schedulers need `numpy`, `scipy`, `cvxpy` and, for the forest,
+<<<<<<< HEAD
 `scikit-learn` and `joblib`; `pandas` and `torch` are used for training only. If one of the
+=======
+`scikit-learn` and `joblib`, plus `torch` to refit the linear models and nets during a run
+(`pandas` is not needed). If one of the
+>>>>>>> amy-4
 three methods cannot be loaded the forecast averages the others; if none can be loaded it
 uses the 7-day mean of past prices; if CVXPY fails the scheduler uses SciPy's HiGHS.
 A missing (NaN or infinite) input value is replaced by the same hour's mean over the other
 days of that input (for today's net-load forecast, over the past forecasts); only if a
 past-week input is missing entirely does the day fall back to the zero schedule.
+<<<<<<< HEAD
+=======
+Refitting reads `data/` and keeps its state in memory: one per battery, started from the
+fitted artifacts, and restarted from them whenever a call is not the day after the previous
+one (new run, skipped day, new process). A failed refit step keeps the model in use, and a
+step slower than 20 s turns refitting off for the rest of the run; `refit_days: 0` turns it
+off entirely.
+>>>>>>> amy-4
 No network access, no files outside this folder.
 
 Random seeds: the forest uses seed 0 (`config.json`); each neural net is the average of three
@@ -87,9 +109,22 @@ differences; a gap smaller than about twice the `±` could be chance.
 | linear pair 2/3 + forest 1/3, no net -> LP | 86,698 ± 136 | 78,463 ± 144 |
 | average of the three methods -> LP | 86,784 ± 134 | 78,462 ± 150 |
 | average of the three methods -> deployed scheduler (robust LP for lossless) | 86,790 ± 149 | 78,462 ± 150 |
+<<<<<<< HEAD
 
 Evaluator loop on the training year (in-sample; tests plumbing and run time, not revenue):
 120,312 lossless and 108,627 lossy, about 8 ms per day against a limit of 30 s per day.
+=======
+
+Online refitting, tested as it runs: models fitted on January-March, then April-December
+through `schedule_lossless` / `schedule_lossy` in the evaluator loop. Frozen models earned
+86,539 lossless and 78,209 lossy; with refitting every 14 days, 86,790 and 78,522
+(+251 and +312). The slowest call took 6.5 s against the 30 s limit. Starting from a full
+training year, the gain under grading is likely smaller.
+
+Evaluator loop on the training year (in-sample; tests plumbing and run time, not revenue):
+120,239 lossless and 108,565 lossy (120,312 and 108,627 with refitting off), about 1.1 s
+per day on average against a limit of 30 s per day.
+>>>>>>> amy-4
 
 ## AI assistance
 
