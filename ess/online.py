@@ -1,7 +1,7 @@
 # Online refitting during an evaluation run. Each day's inputs are kept; the next day's input
 # carries that day's realized prices, so every day seen becomes a training row. Every `every`
 # new rows the models are refitted on the latest `window` days (training year + days seen),
-# one step per call so no day runs long: linear pair, net (lossless), net (lossy), forest.
+# one step per call so no day runs long: net (lossless), net (lossy), forest.
 # A failed step keeps the model in use; a call that does not follow the last one (new run,
 # skipped day, new process) restarts from the fitted artifacts.
 import datetime
@@ -10,10 +10,9 @@ import numpy as np
 
 from .data import build_dataset, SL_PAST_PR
 from .forest import Forest
-from .linear import LinearCorrector
 from .mlp import MLPCorrector
 
-STEPS = ("linear", "mlp_lossless", "mlp_lossy", "forest")
+STEPS = ("mlp_lossless", "mlp_lossy", "forest")
 SLOW_S = 20.0       # a step slower than this turns refitting off for the run
 
 
@@ -30,9 +29,9 @@ def follows(prev, cur):
 
 
 class OnlineRefit:
-    # models: {"corr": [lossless, lossy], "mlp": [lossless, lossy], "forest": m} as runtime loads them
+    # models: {"mlp": [lossless, lossy], "forest": m} as runtime loads them
     def __init__(self, models, cfg, every, window, warn=print):
-        self.start = {"corr": list(models["corr"]), "mlp": list(models["mlp"]), "forest": models["forest"]}
+        self.start = {"mlp": list(models["mlp"]), "forest": models["forest"]}
         self.cfg, self.every, self.window, self.warn = cfg, every, window, warn
         self.train = None                           # training rows (X, P), read at the first refit
         self.reset()
@@ -69,10 +68,7 @@ class OnlineRefit:
         try:
             X, P = self._rows()
             cfg = self.cfg
-            if what == "linear":
-                fits = [LinearCorrector(lossy=lossy, **cfg["linear"]).fit(X, P) for lossy in (False, True)]
-                self.models["corr"] = [dict(W=c.W, b=c.b, mu=c.mu, sd=c.sd) for c in fits]
-            elif what == "forest":
+            if what == "forest":
                 self.models["forest"] = Forest(cfg["seed"], **cfg["forest"]).fit(X, P).m
             else:
                 k = int(what == "mlp_lossy")

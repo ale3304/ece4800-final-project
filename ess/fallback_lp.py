@@ -16,13 +16,12 @@ def _dynamics(H, e):
     return A.tocsr()
 
 
-def solve(lam, s0, lossy=False, delta=None):
+def solve(lam, s0, lossy=False):
     lam = np.asarray(lam, dtype=float).ravel()
     H = len(lam)
-    delta = np.zeros(H) if delta is None else np.asarray(delta, dtype=float).ravel()[:H]
     e = _eta(lossy)
     s0 = float(min(max(s0, 0.0), S_MAX))
-    cost = np.concatenate([lam + delta, -(lam - delta), np.zeros(H)])
+    cost = np.concatenate([lam, -lam, np.zeros(H)])
     A = _dynamics(H, e)
     b = np.zeros(H)
     b[0] = s0

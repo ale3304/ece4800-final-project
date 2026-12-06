@@ -1,5 +1,5 @@
 # Shared by schedule_lossless.py and schedule_lossy.py:
-# inputs -> price forecast (average of three methods) -> LP -> feasibility repair.
+# inputs -> price forecast (weighted net pair + forest) -> LP -> feasibility repair.
 # During a run the models are refitted every few days on the days seen (ess/online.py).
 # Every stage falls back to something simpler; the last resort is the zero schedule.
 import os
@@ -8,9 +8,8 @@ import warnings
 import numpy as np
 
 from . import battery as B
-from . import linear, mlp, forest
+from . import mlp, forest
 from .data import ROOT, pack_raw, load_config, SL_PAST_PR
-from .features import scales
 from .online import OnlineRefit
 
 ART = os.path.join(ROOT, "artifacts")
@@ -29,12 +28,6 @@ def _try(what, fn, default):
         return default
 
 
-def _correctors():
-    z = np.load(os.path.join(ART, "correctors.npz"))
-    return [dict(W=z[f"W{k}"], b=z[f"b{k}"], mu=z[f"mu{k}"], sd=z[f"sd{k}"])
-            for k in range(int(z["n"]))], z["delta_unit"]
-
-
 def _mlps():
     z = np.load(os.path.join(ART, "mlp.npz"))
     return [{a: z[f"{a}{k}"] for a in ("W1", "b1", "w2", "b2", "b", "mu", "sd")} for k in range(int(z["n"]))]
@@ -51,34 +44,38 @@ def _forest():
 def _load():
     if not _STATE:
         _STATE["cfg"] = _try("config.json", load_config, {})
-        _STATE["corr"], _STATE["delta_unit"] = _try("linear models", _correctors, ([], None))
         _STATE["mlp"] = _try("neural nets", _mlps, [])
         _STATE["forest"] = _try("random forest", _forest, None)
     return _STATE
 
 
-# 24 prices in $/MWh: average of the methods that loaded (linear pair, net pair, forest), else the 7-day mean;
-# st holds the models (the fitted artifacts by default, or the refitted ones of the run)
+# 24 prices in $/MWh: the methods that loaded (net pair, forest) weighted by "blend" in config.json,
+# the weights rescaled over the ones present; else the 7-day mean. st holds the models
+# (the fitted artifacts by default, or the refitted ones of the run)
 def forecast(x, st=None):
     st = _load() if st is None else st
-    methods = []
-    for what, models, predict in (("linear model", st["corr"], linear.predict), ("neural net", st["mlp"], mlp.predict)):
-        models = [c for c in models if c is not None]
-        try:
-            if models:
-                methods.append(np.mean([predict(c, x)[0] for c in models], axis=0))
-        except Exception as ex:
-            _warn(f"{what} failed ({ex})")
+    w = _load()["cfg"].get("blend", {})
+    methods, weights = [], []
+    nets = [c for c in st["mlp"] if c is not None]
+    try:
+        if nets:
+            methods.append(np.mean([mlp.predict(c, x)[0] for c in nets], axis=0))
+            weights.append(float(w.get("mlp", 1.0)))
+    except Exception as ex:
+        _warn(f"neural net failed ({ex})")
     if st["forest"] is not None:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 methods.append(forest.predict(st["forest"], x)[0])
+            weights.append(float(w.get("forest", 1.0)))
         except Exception as ex:
             _warn(f"random forest failed ({ex})")
     if not methods:
-        methods.append(x[SL_PAST_PR].reshape(7, 24).mean(0))
-    return np.mean(methods, axis=0)
+        return x[SL_PAST_PR].reshape(7, 24).mean(0)
+    if sum(weights) <= 0:
+        weights = [1.0] * len(methods)
+    return np.average(methods, axis=0, weights=weights)
 
 
 # the models to forecast with today: one OnlineRefit per battery, kept between calls;
@@ -98,14 +95,14 @@ def _models(lossy, st, month, day, days_remaining, x):
         return st
 
 
-def _optimize(lam, s0, lossy, delta):
+def _optimize(lam, s0, lossy):
     try:
         from .optimize import solve_schedule
-        return solve_schedule(lam, s0, lossy=lossy, delta=delta)
+        return solve_schedule(lam, s0, lossy=lossy)
     except Exception as ex:
         _warn(f"CVXPY path failed ({type(ex).__name__}: {ex}); using SciPy")
     from .fallback_lp import solve
-    return solve(lam, s0, lossy=lossy, delta=delta)
+    return solve(lam, s0, lossy=lossy)
 
 
 # missing (NaN or infinite) inputs -> the same hour's mean over the matrix's other days
@@ -134,10 +131,7 @@ def schedule(lossy, month, day, weekday, initial_energy, days_remaining, net_loa
         x = pack_raw(month, day, weekday, _fill(net_load_forecast, past_fc), past_fc,
                      _fill(past_realized_net_load), _fill(past_realized_da_prices))
         lam = forecast(x, _models(lossy, st, month, day, days_remaining, x))
-        kappa = float(st["cfg"].get("kappa_lossy" if lossy else "kappa_lossless", 0.0))
-        robust = kappa > 0 and st["delta_unit"] is not None
-        delta = kappa * scales(x)[1][0] * st["delta_unit"] if robust else None
-        p = _optimize(lam, s0, lossy, delta)
+        p = _optimize(lam, s0, lossy)
     except Exception as ex:
         _warn(f"scheduler failed ({type(ex).__name__}: {ex}); returning the zero schedule")
         p = np.zeros(B.T)
