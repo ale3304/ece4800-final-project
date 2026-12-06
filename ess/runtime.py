@@ -2,6 +2,7 @@
 # inputs -> price forecast (weighted net pair + forest) -> LP -> feasibility repair.
 # During a run the models are refitted every few days on the days seen (ess/online.py).
 # Every stage falls back to something simpler; the last resort is the zero schedule.
+# The LP / MILP is solved with SciPy's HiGHS (ess/optimize.py).
 import os
 import sys
 import warnings
@@ -95,16 +96,6 @@ def _models(lossy, st, month, day, days_remaining, x):
         return st
 
 
-def _optimize(lam, s0, lossy):
-    try:
-        from .optimize import solve_schedule
-        return solve_schedule(lam, s0, lossy=lossy)
-    except Exception as ex:
-        _warn(f"CVXPY path failed ({type(ex).__name__}: {ex}); using SciPy")
-    from .fallback_lp import solve
-    return solve(lam, s0, lossy=lossy)
-
-
 # missing (NaN or infinite) inputs -> the same hour's mean over the matrix's other days
 # (and over extra, if given); an hour missing on every day takes the overall mean. A matrix
 # with nothing left stays missing, and the day falls through to the zero schedule.
@@ -131,7 +122,8 @@ def schedule(lossy, month, day, weekday, initial_energy, days_remaining, net_loa
         x = pack_raw(month, day, weekday, _fill(net_load_forecast, past_fc), past_fc,
                      _fill(past_realized_net_load), _fill(past_realized_da_prices))
         lam = forecast(x, _models(lossy, st, month, day, days_remaining, x))
-        p = _optimize(lam, s0, lossy)
+        from .optimize import solve_schedule
+        p = solve_schedule(lam, s0, lossy)
     except Exception as ex:
         _warn(f"scheduler failed ({type(ex).__name__}: {ex}); returning the zero schedule")
         p = np.zeros(B.T)

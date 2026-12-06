@@ -60,7 +60,7 @@ c_t\le\Pmax\,z_t,\qquad d_t\le-\Pmin\,(1-z_t),\qquad z_t\in\{0,1\},\qquad t=1,\d
 Then $c_t d_t=0$ in every hour, so \eqref{eq:lp} with \eqref{eq:milp} \emph{is} the true
 problem: a mixed-integer linear program with 24 binaries. The code solves \eqref{eq:lp}
 first and adds \eqref{eq:milp} only if $\min\{c_t,d_t\}>10^{-6}$ for some $t$
-(\code{ess/optimize.py}, \code{solve\_schedule}; HiGHS through CVXPY). Lossy revenue on the
+(\code{ess/optimize.py}, \code{solve\_schedule}; HiGHS through SciPy's \code{linprog} and \code{milp}). Lossy revenue on the
 validation days with the deployed forecast, $\pm$ against the first row:
 \begin{center}
 \begin{tabular}{lr}
@@ -98,7 +98,6 @@ u_t=\min\Bigl\{\Pmax-\varepsilon,\ \tfrac{\Smax-\varepsilon-s_t}{\eta}\Bigr\},\q
 \ell_t=\max\bigl\{\Pmin+\varepsilon,\ -\eta\,(s_t-\varepsilon)\bigr\},
 \end{equation}
 then $s_{t+1}=s_t+\phi(p_t)$. Since $\ell_t\le0\le u_t$ the output satisfies \eqref{eq:true}
-for any input and any $s_1\in[0,\Smax]$ (\code{ess/battery.py}, \code{repair}). If CVXPY
-fails, the same LP and MILP are solved with SciPy (\code{ess/fallback\_lp.py}); if that
-fails too the schedule is all zeros, which is always feasible.
+for any input and any $s_1\in[0,\Smax]$ (\code{ess/battery.py}, \code{repair}). If the
+solver fails the schedule is all zeros, which is always feasible.
 \end{document}

@@ -36,7 +36,7 @@ walk-forward validation below does monthly; frozen models would miss it.
 | `ess/mlp.py` | one-hidden-layer price model, same features and SPO+ loss |
 | `ess/forest.py` | random-forest price model |
 | `ess/online.py` | refitting the models during an evaluation run |
-| `ess/optimize.py`, `ess/fallback_lp.py` | scheduling LP / MILP in CVXPY; SciPy fallback |
+| `ess/optimize.py` | scheduling LP / MILP (SciPy's HiGHS) |
 | `config.json` | seed, model settings, blend weights, refit interval and window |
 | `validate.py`, `train.py`, `local_evaluator.py` | walk-forward validation, final fit, evaluator loop |
 | `artifacts/` | fitted models the schedulers load |
@@ -63,10 +63,10 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python local_evaluator.py   # evaluator loop on the training year (in-sample)
 ```
 
-At run time the schedulers need `numpy`, `scipy`, `cvxpy` and, for the forest,
-`scikit-learn` and `joblib`, plus `torch` to refit the nets during a run (`pandas` is not
+At run time the schedulers need `numpy`, `scipy` and, for the forest,
+`scikit-learn` and `joblib`, plus `torch` and `highspy` to refit the nets during a run (`pandas` is not
 needed). If one of the two methods cannot be loaded the forecast uses the other; if neither
-can be loaded it uses the 7-day mean of past prices; if CVXPY fails the scheduler uses SciPy's HiGHS.
+can be loaded it uses the 7-day mean of past prices; if the solver fails the day gets the zero schedule.
 A missing (NaN or infinite) input value is replaced by the same hour's mean over the other
 days of that input (for today's net-load forecast, over the past forecasts); only if a
 past-week input is missing entirely does the day fall back to the zero schedule.
@@ -91,9 +91,9 @@ differences; a gap smaller than about twice the `±` could be chance.
 | forecast -> scheduler | lossless | lossy |
 |---|---|---|
 | **7-day mean of past prices -> LP (reference, no training)** | **86,120** | **77,624** |
-| linear model, SPO+ through the lossless LP -> LP | 86,523 ± 135 | 78,134 ± 130 |
-| linear model, SPO+ through the lossy LP -> LP | 86,568 ± 141 | 78,261 ± 157 |
-| neural net, SPO+ through the lossless LP -> LP | 86,774 ± 150 | 78,134 ± 157 |
+| linear model, SPO+ through the lossless LP -> LP | 86,523 ± 135 | 78,135 ± 130 |
+| linear model, SPO+ through the lossy LP -> LP | 86,568 ± 141 | 78,260 ± 157 |
+| neural net, SPO+ through the lossless LP -> LP | 86,774 ± 150 | 78,132 ± 157 |
 | neural net, SPO+ through the lossy LP -> LP | 86,832 ± 162 | 78,389 ± 171 |
 | random forest -> LP | 85,928 ± 329 | 77,583 ± 334 |
 | linear pair 2/3 + forest 1/3, no net -> LP | 86,698 ± 136 | 78,463 ± 144 |
@@ -147,4 +147,4 @@ before submitting.
 * A. N. Elmachtoub and P. Grigas, "Smart 'Predict, then Optimize'", Management Science, 2022 (SPO+ loss).
 * P. L. Donti, B. Amos, J. Z. Kolter, "Task-based End-to-end Model Learning in Stochastic Optimization", NeurIPS 2017.
 * F. Al Taha and E. Bitar, "When are Lossy Energy Storage Optimization Models Convex?", arXiv:2403.14010.
-* Software: CVXPY, HiGHS, PyTorch, scikit-learn, NumPy, SciPy, pandas.
+* Software: HiGHS, PyTorch, scikit-learn, NumPy, SciPy, pandas.
