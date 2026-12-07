@@ -40,7 +40,7 @@ turns it off.
 | `validate.py`, `train.py`, `local_evaluator.py` | walk-forward validation, final fit, evaluator loop |
 | `artifacts/` | fitted models the schedulers load |
 | `data/` | the released CSVs |
-| `docs/` | notes with the equations: data split, price forecast, scheduling and MILP, SPO+; `docs/figures/` holds their figures and `make_figures.py`, which draws them |
+| `docs/` | notes with the equations: data split, price forecast, scheduling and MILP, SPO+, the neural net and the forest; `docs/figures/` holds their figures and `make_figures.py`, which draws them |
 | `experiment_*.py` | exploratory experiments written against earlier versions; not used by the schedulers |
 
 `artifacts/` holds the two fitted-model files the schedulers load: `mlp.npz` (the two neural

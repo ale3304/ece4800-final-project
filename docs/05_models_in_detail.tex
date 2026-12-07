@@ -1,0 +1,251 @@
+\input{preamble}
+\title{Note 5: the neural net and the random forest}
+\begin{document}
+\maketitle
+\notice
+
+\section{What we did}
+Each morning the scheduler receives today's 24 net-load forecasts and the past 7 days of
+prices, net-load forecasts and realised net load. It forecasts today's 24 prices, solves the
+scheduling LP (Note~3) on that forecast and repairs the result hour by hour. The forecast
+is a weighted average of two models,
+\begin{equation}
+\lamh_{i} \;=\; 0.7\,\lamh^{\mathrm{net}}_{i} \;+\; 0.3\,\lamh^{\mathrm{forest}}_{i},
+\label{eq:blend}
+\end{equation}
+where $\lamh^{\mathrm{net}}_i\in\R^{24}$ is the forecast of a small neural net trained for
+the schedule and $\lamh^{\mathrm{forest}}_i$ that of a random forest trained for price
+accuracy (\code{blend} in \code{config.json}; \code{ess/runtime.py}, \code{forecast}). Both
+batteries use the same forecast. During an evaluation run both models are refitted every
+14 days (Section~\ref{sec:refit}); if one model cannot be loaded the other is used alone,
+and with neither the 7-day mean. Every revenue figure below is out of fold: each day is
+forecast by models fitted on other days (Note~1).
+
+\emph{Scale.} Both models work in units of the past week: with $m_i$ the median and
+$\sigma_i\ge1$ the mean absolute deviation of the past week's 168 prices, a forecast
+$\hat y_{i,h}$ becomes $\lamh_{i,h}=m_i+\sigma_i\hat y_{i,h}$ in dollars. Median and
+absolute deviation are used because one price spike would move a mean and a standard
+deviation for a whole week (Note~2).
+
+Figure~\ref{fig:outputs} shows what the two models produce on one day, and
+Figure~\ref{fig:models} draws them.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.88\linewidth]{model_outputs}
+\caption{15 April, forecasts from models fitted on the days before April. (a) The net pair
+exaggerates the day's swing but has the hours in the right order; (b) the forest stays
+close to the price level; (c) the deployed forecast \eqref{eq:blend} lies between them.
+Thin dash-dot line: the 7-day mean of past prices.}
+\label{fig:outputs}
+\end{figure}
+
+\begin{figure}[!ht]
+\centering
+\begin{minipage}[b]{0.36\linewidth}\centering
+\includegraphics[width=\linewidth]{nn_diagram}\\[2pt](a) neural net
+\end{minipage}\hfill
+\begin{minipage}[b]{0.58\linewidth}\centering
+\includegraphics[width=\linewidth]{forest_diagram}\\[2pt](b) random forest
+\end{minipage}
+\caption{(a) The net of \eqref{eq:net}: 19 inputs, 16 tanh units, one output; every line is
+a trained weight. The base $\bar y_{i,h}$ and the 24 hour offsets $b_h$ are added to the
+output and are not drawn. (b) The forest: in each tree an input follows one path (filled)
+to a leaf; the forecast is the average of the 200 leaf values.}
+\label{fig:models}
+\end{figure}
+
+\section{The neural net}
+\subsection*{What it computes}
+For day $i$ and hour $h$,
+\begin{equation}
+\hat y_{i,h} \;=\; \bar y_{i,h} \;+\; v\T\tanh\!\bigl(A\,\tilde u_{i,h}+a\bigr) \;+\; v_0 \;+\; b_h .
+\label{eq:net}
+\end{equation}
+\begin{itemize}
+\item $\bar y_{i,h}$ is the \emph{base}: the mean of the same hour over the past 7 days, in
+the units above. It already has the right daily shape, so the net only has to learn a
+correction.
+\item $\tilde u_{i,h}\in\R^{19}$ are the 19 inputs of that hour, each standardised to mean 0
+and standard deviation 1 over the training rows (Table~\ref{tab:inputs}).
+\item $A\in\R^{16\times19}$ and $a\in\R^{16}$ form one hidden layer of 16 tanh units;
+$v\in\R^{16}$ and $v_0$ combine them into one number; $b\in\R^{24}$ is one offset per hour.
+\item $304+16+16+1+24=361$ trained numbers; the same weights serve all 24 hours.
+\end{itemize}
+Figure~\ref{fig:models}(a) draws the part $v\T\tanh(A\tilde u+a)+v_0$.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{llp{7.2cm}}
+\toprule
+inputs & count & what they are \\
+\midrule
+past prices & 7 & the price of hour $h$ on each of the past 7 days \\
+net load & 5 & today's forecast at $h$; its gap to the past week's mean at $h$; its change since
+yesterday's forecast at $h$; forecast at $h{+}1$ minus at $h{-}1$; yesterday's forecast error at $h$ \\
+day summaries & 3 & today's mean forecast against the past week's; yesterday's mean price;
+today's forecast range \\
+hour of day & 4 & $\sin$ and $\cos$ of $2\pi(h-1)/24$ and of twice that angle \\
+\bottomrule
+\end{tabular}
+\caption{The 19 inputs of the net (\code{ess/features.py}, \code{local\_features};
+\code{ess/mlp.py}, \code{inputs}). Prices are in units of $\sigma_i$, net loads in units
+of the past week's spread. The hour enters as sines and cosines so that hour 24 sits next
+to hour 1.}
+\label{tab:inputs}
+\end{table}
+
+\subsection*{How it is trained}
+The net is not trained to match prices. It is trained with the SPO+ loss (Note~4), which
+measures the revenue the LP's plan loses when it plans on the forecast instead of the true
+prices. With $p^\star(c)$ the plan the LP chooses for a price vector $c$,
+\begin{equation}
+\ell(\hat c,c)=\max_{p\in\cP}\bigl\{(c-2\hat c)\T p\bigr\}+2\hat c\T p^\star(c)-c\T p^\star(c),
+\qquad
+\partial_{\hat c}\,\ell \ni 2\bigl(p^\star(c)-p^\star(2\hat c-c)\bigr).
+\label{eq:spo}
+\end{equation}
+$\ell$ is never below the revenue actually lost, is zero when the forecast is exact, and is
+convex in the forecast, so it can be minimised by gradient steps; the revenue lost itself
+is a step function of the forecast and gives no gradient. Each day is weighted by
+$1/\sigma_i$, so that expensive weeks do not dominate.
+
+Settings (\code{config.json}, key \code{mlp}): Adam on all training days at once, 120 steps,
+step size $0.01$ falling to $0$ on a cosine, weight decay $10^{-3}$, the output layer
+starting at zero (training starts from the 7-day mean). Each net is the mean of three
+networks with seeds 0, 1, 2. Two nets are trained, one through the lossless LP and one
+through the lossy one; their mean is the \emph{net pair}, $\lamh^{\mathrm{net}}$, 2,166
+trained numbers in \code{artifacts/mlp.npz}. A fit on all 366 days takes about 7~s.
+
+\subsection*{Why a neural net}
+\begin{itemize}
+\item \emph{The schedule needs the order of the hours, not the price level.} For the
+lossless battery the plan depends on the forecast only through which hours are dearer
+than which (Note~4, three tests). A net trained on the schedule's loss learns that order;
+the same net trained on squared price error is more accurate and earns less: walk-forward
+totals 84,384 lossless and 76,807 lossy (86,511 and 78,283 with stronger weight decay),
+against 86,891 and 78,431 for the net pair.
+\item \emph{It uses the net-load forecast.} Removing the 5 net-load inputs is the one input
+change the data clearly reject: the deployed forecast then earns 86,548 $\pm$ 94 and 77,978
+$\pm$ 114 against 86,848 and 78,403 (walk-forward, mean of three seed sets).
+\item \emph{One small hidden layer is enough.} 4, 8, 32 and 64 units, 60 or 240 steps,
+other step sizes, weight decays and ReLU instead of tanh all earn within about two standard
+errors of the deployed net on both validation splits; deeper nets earned less. 16 units,
+tanh and 120 steps are one of several settings that work equally well, kept because the
+net stays small (361 numbers) and fast.
+\item \emph{Averaging helps where the data can see it.} The mean of three seeds earns more
+than its members: 2.8 and 2.5 standard errors on walk-forward. Using only the net trained
+through the lossless LP for the lossy battery earns less on all five validation splits, so
+both nets are kept.
+\end{itemize}
+
+\section{The random forest}
+\subsection*{What it computes}
+The forest predicts each hour's price in the units of the past week directly, without a
+base, from 21 inputs: hour and weekday; the net-load forecast at $h$, $h-1$, $h+1$ and its
+changes; the prices of hour $h$ yesterday, two and seven days ago and their weekly mean;
+and eight summaries of today's forecast and yesterday's prices (\code{ess/features.py},
+\code{hour\_features}; one column is always zero and is never used).
+
+It is a scikit-learn \code{RandomForestRegressor} (\code{ess/forest.py}) of 200 regression
+trees. Each tree is grown on a bootstrap sample of the $366\times24=8{,}784$ training rows.
+At every node it tries 10 of the 21 inputs at random and takes the split that most reduces
+the squared error,
+\begin{equation}
+\min_{j,\,t}\;\sum_{r:\,x_{rj}\le t}\bigl(y_r-\bar y_L\bigr)^2+\sum_{r:\,x_{rj}>t}\bigl(y_r-\bar y_R\bigr)^2,
+\end{equation}
+where $\bar y_L,\bar y_R$ are the means of the two sides. It keeps splitting until a leaf
+would hold fewer than 5 rows; the leaf predicts the mean of its rows. The forest's forecast
+is the plain average of the 200 trees (Figure~\ref{fig:models}(b)). The fitted trees are 19 to
+28 levels deep with about 890 leaves each. The inputs it relies on most are yesterday's
+price at $h$ (33\% of the split gain) and the net-load forecast at $h$ (29\%).
+
+\subsection*{Why a forest}
+\begin{itemize}
+\item \emph{It is the accurate member.} Its mean absolute error on the walk-forward hours is
+5.5~\$/MWh, against 13.7 for the net pair and 8.9 for the 7-day mean. It keeps the level
+and the size of the daily swing close to the truth, which the net does not
+(Figure~\ref{fig:outputs}).
+\item \emph{It is a different kind of model.} It is trained for accuracy, on other inputs,
+by a different method, so its errors are only partly those of the net (correlation of the
+two models' within-day errors 0.71). Averaging works best on members that are wrong on
+different days.
+\item \emph{It cannot run away.} A forest can only predict averages of training targets,
+so on unusual inputs it stays within the range it has seen. The net has no such bound.
+\item \emph{Averaging trees is what makes it accurate.} One tree has an error of 7.9~\$/MWh,
+the forest 5.5: with $s^2$ the squared error of one tree and $\rho=0.66$ the correlation of
+two trees' errors, the forest of $B$ trees has $\rho s^2+(1-\rho)s^2/B$, and 200 trees take
+it close to the floor $\rho s^2$.
+\item \emph{Its settings are not critical.} 50 to 500 trees, 1 to 20 rows per leaf, 6 or
+21 inputs per split, a depth limit, no bootstrap or extra trees all earn within about two
+standard errors in the deployed forecast. Only 25 trees (walk-forward) and dropping the
+day summaries are clearly worse.
+\end{itemize}
+On its own the forest earns 85,928 lossless and 77,583 lossy on walk-forward, no more than
+the 7-day mean (86,120 and 77,624): accuracy alone does not make a good schedule. Its value
+is inside the blend.
+
+\section{Combining them}
+Figure~\ref{fig:weight} shows walk-forward revenue as the forest's weight goes from 0 (net
+pair alone) to 1 (forest alone). 0.3 has the highest total for both batteries, 86,970 and
+78,512. Table~\ref{tab:splits} compares the deployed forecast with the net pair alone on
+all five validation splits of Note~1.
+
+\begin{figure}[!ht]
+\centering
+\includegraphics[width=0.85\linewidth]{blend_weight}
+\caption{Walk-forward revenue over 275 days against the forest's weight $1-w$ in
+$w\,\lamh^{\mathrm{net}}+(1-w)\,\lamh^{\mathrm{forest}}$; (a) lossless, (b) lossy, same
+vertical scale. The deployed weight is $0.3$.}
+\label{fig:weight}
+\end{figure}
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{deployed, 0.7 / 0.3} & \multicolumn{2}{c}{net pair alone} \\
+split & lossless & lossy & lossless & lossy \\
+\midrule
+walk-forward & 86{,}970 & 78{,}512 & $86{,}891\pm63$ & $78{,}431\pm67$ \\
+backward & 98{,}082 & 89{,}751 & $98{,}157\pm92$ & $89{,}684\pm78$ \\
+blocked quarters & 119{,}686 & 107{,}762 & $119{,}597\pm67$ & $107{,}614\pm73$ \\
+every third month & 119{,}532 & 107{,}650 & $119{,}554\pm90$ & $107{,}552\pm80$ \\
+every fourth week & 119{,}541 & 107{,}741 & $119{,}585\pm78$ & $107{,}664\pm61$ \\
+\bottomrule
+\end{tabular}
+\caption{Totals in dollars, $\pm$ one standard error against the deployed forecast on the
+same days.}
+\label{tab:splits}
+\end{table}
+
+What the data show:
+\begin{itemize}
+\item \emph{More forest than net is worse.} The forest alone is 2.4 to 5.0 standard errors
+below the deployed forecast on every split; weight 0.75 is about 2 to 3 below on
+walk-forward.
+\item \emph{For the lossy battery the forest helps.} The net pair alone earns less than the
+deployed forecast for the lossy battery on all five splits (0.9 to 2.0 standard errors).
+For the lossless battery the two are level.
+\item \emph{The exact weight is not pinned down.} With the deployed seeds 0.3 is best, but
+averaged over 30 seed combinations every weight from 0 to 0.5 is within noise. The lossless
+battery leans to less forest, the lossy battery to more; 0.3 sits between, and it was
+chosen on the walk-forward days, so its lead there is somewhat optimistic.
+\end{itemize}
+
+\section{Refitting during a run}\label{sec:refit}
+The models in \code{artifacts/} are fitted on the whole released year (\code{train.py}).
+During an evaluation run each day's inputs are kept, and the next day's inputs carry that
+day's prices, so every day seen becomes a training row. Every 14 new rows the two nets
+and the forest are refitted on the latest 365 days with the same loss and settings, one
+model per day so that no call runs long (\code{ess/online.py}). A net refit takes about 7
+to 15~s, the forest about 1~s, against a limit of 30~s per day; a step over 20~s turns
+refitting off for the run.
+
+Measured with models first fitted on January to March and then run through April to
+December: frozen 86,513 lossless and 78,072 lossy; refitting every 14 days 86,884 $\pm$ 109
+and 78,433 $\pm$ 102. That is the value of adding data to winter-only models; from a full
+year, as under grading, the gain is likely smaller and cannot be measured here.
+
+\end{document}
