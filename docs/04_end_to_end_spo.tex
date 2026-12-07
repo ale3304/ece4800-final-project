@@ -100,8 +100,9 @@ L\bigl(\lamh_i(\theta);\lam_i\bigr)+\frac{\rho}{2}\|\theta\|_2^2,\qquad\rho=10^{
 \label{eq:train}
 \end{equation}
 The weight $1/\sigma_i$ puts the loss in units of the day's price scale so volatile weeks
-do not dominate. $L$ is convex in $\lamh$, but $\lamh$ is not affine in $\theta$, so $J$ is
-not convex. By the chain rule with \eqref{eq:subgrad}, $q_i$ evaluated at $\lamh_i$, and
+do not dominate. $L$ is convex in $\lamh$, but $J$ is not convex in $\theta$: swapping two
+hidden units gives the same forecast, so every minimiser has copies elsewhere, and the point
+halfway between two copies is in general worse, which cannot happen for a convex function. By the chain rule with \eqref{eq:subgrad}, $q_i$ evaluated at $\lamh_i$, and
 $\lamh_i=m_i\mathbf 1+\sigma_i\hat y_i$,
 \begin{equation}
 \partial_{\hat y_i}\Bigl(\frac1N\sum_{j=1}^{N}\frac{1}{\sigma_j}L\bigl(\lamh_j;\lam_j\bigr)\Bigr)\ \ni\ \frac1N\,q_i ,

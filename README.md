@@ -40,7 +40,7 @@ turns it off.
 | `validate.py`, `train.py`, `local_evaluator.py` | walk-forward validation, final fit, evaluator loop |
 | `artifacts/` | fitted models the schedulers load |
 | `data/` | the released CSVs |
-| `docs/` | notes with the equations: data split, price forecast, scheduling and MILP, SPO+, the neural net and the forest; `docs/figures/` holds their figures and `make_figures.py`, which draws them |
+| `docs/` | notes with the equations: data split, price forecast, scheduling and MILP, SPO+, the neural net and the forest (Note 5 short, Note 5b in depth); `docs/figures/` holds their figures and `make_figures.py`, which draws them |
 | `experiment_*.py` | exploratory experiments written against earlier versions; not used by the schedulers |
 
 `artifacts/` holds the two fitted-model files the schedulers load: `mlp.npz` (the two neural
@@ -120,7 +120,7 @@ Other experiments:
 * Other net sizes, measured with w = 0.7 (`±` against 16 units, 86,970 and 78,512): 4 units
   86,747 ± 95 and 78,437 ± 88; 8 units 86,905 ± 45 and 78,472 ± 47; 32 units 86,893 ± 65 and
   78,408 ± 49. Deeper nets (2 x 16, 3 x 16, 2 x 32) also earned less than the single 16-unit
-  layer (2 x 16: 86,867 ± 85 and 78,441 ± 71).
+  layer (2 x 16: 86,866 ± 85 and 78,441 ± 71).
 
 ## AI assistance
 

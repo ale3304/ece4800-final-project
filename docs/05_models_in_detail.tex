@@ -4,6 +4,9 @@
 \maketitle
 \notice
 
+Note~5b covers the same material in depth, with every evidence table and a longer list of
+questions.
+
 \section{What we did}
 Each morning the scheduler receives today's 24 net-load forecasts and the past 7 days of
 prices, net-load forecasts and realised net load. It forecasts today's 24 prices, solves the
@@ -131,7 +134,8 @@ change the data clearly reject: the deployed forecast then earns 86,548 $\pm$ 94
 $\pm$ 114 against 86,848 and 78,403 (walk-forward, mean of three seed sets).
 \item \emph{One small hidden layer is enough.} 4, 8, 32 and 64 units, 60 or 240 steps,
 other step sizes, weight decays and ReLU instead of tanh all earn within about two standard
-errors of the deployed net on both validation splits; deeper nets earned less. 16 units,
+errors of the deployed net on both validation splits; two or three hidden layers of 16 earned
+less on walk-forward and more on the backward split, by at most 1.2 standard errors. 16 units,
 tanh and 120 steps are one of several settings that work equally well, kept because the
 net stays small (361 numbers) and fast.
 \item \emph{Averaging helps where the data can see it.} The mean of three seeds earns more

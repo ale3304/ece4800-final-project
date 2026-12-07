@@ -1,0 +1,2380 @@
+\input{preamble}
+\title{Note 5b: the two forecasting models in depth}
+% total with a standard error against a named row
+\newcommand{\pe}[2]{#1\,$\pm$\,#2}
+\newcommand{\net}{\mathrm{net}}
+\newcommand{\fo}{\mathrm{forest}}
+\begin{document}
+\maketitle
+\notice
+
+\noindent Note~5 is the short version of this note. This note describes the same two models
+with the same notation and the same facts, in more detail: every equation is derived and
+explained, every setting is given with its reason, and every table of evidence that bears
+on a choice is included. Section~\ref{sec:qa} lists questions that may be asked, each with a
+short answer and a pointer to the section with the details.
+
+\tableofcontents
+
+%======================================================================
+\section{Setting and notation}\label{sec:setting}
+
+\subsection{What is forecast, when, and from what}\label{sec:what}
+For trading day $i$ the evaluator calls the scheduler once, before the prices of the day are
+known, and passes (Note~1)
+\[
+x_i=\bigl(\text{month}_i,\ \text{day}_i,\ \text{weekday}_i,\ f_i,\ F_i,\ L_i,\ \Lambda_i\bigr),
+\qquad f_i\in\R^{24},\quad F_i,L_i,\Lambda_i\in\R^{24\times7}.
+\]
+\emph{Net load} is the electricity demand left after renewable generation, in MW. $f_{i,h}$ is
+the forecast of net load for hour $h$ of day $i$ ($h=1,\dots,24$). Column $k$ of $F_i$, $L_i$
+and $\Lambda_i$ holds, for day $i-k$ ($k=1,\dots,7$), the net-load forecast, the realised net
+load and the realised day-ahead price of each hour. The scheduler returns a 24-hour schedule
+$p_i$ ($p_{i,h}>0$ buys and charges, $p_{i,h}<0$ sells), and the evaluator pays it with the
+true prices $\lam_i\in\R^{24}$, which it reveals only afterwards: the revenue of the day is
+$r_i=-\lam_i\T p_i$. The schedule is the solution of the scheduling linear program (LP) of
+Note~3 with a forecast $\lamh_i\in\R^{24}$ in place of $\lam_i$. The forecasting problem is
+therefore: from $x_i$, produce $\lamh_i$ such that the LP's plan for $\lamh_i$ earns as much
+as possible on $\lam_i$. The released year has $N=366$ days, each a pair $(x_i,\lam_i)$; seven
+days of history before it supply the lags of the first week.
+
+Four forecasts appear throughout. ($L$ with indices is the realised net load; $L(\cdot;\cdot)$
+with arguments, from Section~\ref{sec:loss} on, is the loss of the net.)
+\begin{itemize}
+\item The \emph{7-day mean}: the mean price of each hour over the past seven days. It needs no
+training and is the reference row of most tables.
+\item The \emph{net pair} $\lamh^{\net}_i$: the average of two small neural nets trained for the
+schedule (Section~\ref{sec:net}).
+\item The \emph{forest} $\lamh^{\fo}_i$: a random forest trained for price accuracy
+(Section~\ref{sec:forest}).
+\item The \emph{deployed forecast}, or \emph{blend} (Section~\ref{sec:blend}), the same for both
+batteries:
+\begin{equation}
+\lamh_i=0.7\,\lamh^{\net}_i+0.3\,\lamh^{\fo}_i
+\label{eq:blend}
+\end{equation}
+(\code{blend} in \code{config.json}; \code{ess/runtime.py}, \code{forecast};
+\code{validate.py}, \code{blend}).
+\end{itemize}
+
+\subsection{How a number in this note is read}\label{sec:read}
+\emph{Out of fold.} Every revenue figure is out of fold: each day is forecast by models that
+were not fitted on it. Five splits of the year are used (Note~1). The \emph{walk-forward} split
+(fwd, 275 days, April to December) forecasts each month with models fitted on the days before
+it; it is the only split that matches deployment and the one used to choose settings. The
+\emph{backward} split (bwd, 274 days, January to September) forecasts each month with models
+fitted on the days after it. The \emph{blocked quarters} (qtr), \emph{every third month} (m3)
+and \emph{every fourth week} (ilv) splits each forecast all 366 days with models fitted on the
+other folds. The training sets hold 90 to 334 days on walk-forward, 85 to 328 on backward, and
+266 to 273, 212 to 219 and 247 to 249 on the other three; the shipped models are fitted on all
+366. Because the inputs reach seven days back, training leaves out the day before each held-out
+block and the seven days after it (the weekly split: one day on either side), so that no
+training row has held-out prices among its inputs, except on the weekly split, where up to six
+training days after each held-out week do. Each split is run as one closed loop: the battery starts full, the stored energy
+is carried from day to day, and every schedule is checked for feasibility
+(\code{validate.py}, \code{simulate}). Two batteries are scored: \emph{lossless} (efficiency 1)
+and \emph{lossy} (efficiency 0.95 each way, Note~3). Totals are written lossless / lossy.
+
+\emph{Standard error.} Two forecasts $A$ and $B$ are run on the same days, so their daily
+revenues are paired. With $d_i=r^A_i-r^B_i$ over $D$ days,
+\begin{equation}
+\operatorname{se}=\sqrt{D}\,\Bigl(\tfrac{1}{D-1}\textstyle\sum_i(d_i-\bar d)^2\Bigr)^{1/2},
+\qquad z=\frac{\sum_i d_i}{\operatorname{se}} .
+\label{eq:se}
+\end{equation}
+A cell \pe{86,747}{95} is the total of row $A$ and the standard error of its gap to the
+reference row named in the table; where useful, $z$ is given as well. A gap below about two
+standard errors could be chance.
+
+\emph{Seeds.} A \emph{seed} is the number that starts the random-number generator of a fit: it
+sets the initial weights of a net and, for the forest, the rows each tree sees and the inputs
+tried at each split. With six sets of three net seeds and five forest seeds, the 30 fits of the
+deployed forecast earn between 86,725 and 86,970 (lossless) and between 78,269 and 78,517
+(lossy) on walk-forward. The shipped seeds (nets 0--2, forest 0) give the highest of the 30
+for the lossless battery and the second highest for the lossy one. On walk-forward, every
+alternative therefore tends to come out below the deployed row for that reason alone: another
+set of net seeds, with nothing else changed, is 1.2 to 2.8 standard errors below it. Wherever
+fits with several seeds exist, this note also compares with the seeds averaged. Averaged over
+the 30 seed combinations the deployed setting earns 86,833 / 78,397 on walk-forward; that is
+the fairer figure for what the design earns on these days, and 86,970 / 78,512 is the top of
+its seed range.
+
+\emph{5 August.} On the backward split one day decides many comparisons. On 5 August the
+true prices of hours 19, 20 and 21 are 293, 420 and 149~\$/MWh. The deployed forecast puts hour
+19 above hour 21 by only 0.09~\$/MWh (90.67 against 90.58), so it sells in hours 19 and 20 and
+earns 1,618 dollars that day (lossy 1,510). A forecast that ranks the two hours the other way
+sells in hours 20 and 21 and earns about 1,258 (lossy 1,186). That one day shows up as a
+standard error of 330 to 370 in a backward row. The backward split is therefore also given
+without 5 August (273 days; written ``bwd$'$'').
+
+\emph{Verdicts.} A setting is called \emph{separated} from its alternative when the gap is more
+than two standard errors in the same direction on walk-forward and on the backward split
+without 5 August, with seeds averaged where several exist, and outside the seed range of the
+deployed forecast; \emph{one split only} when it is beyond two standard errors for both batteries
+on one split and not on the other; \emph{not separated} otherwise. Effects under about two
+standard errors, roughly 0.1 to 0.25\% of revenue, cannot be detected with one year of days.
+
+\emph{Are the days independent?} The formula \eqref{eq:se} assumes they are. Stored energy
+hardly links them: in the closed loop 274 of the 275 walk-forward days start with an empty
+battery (to $10^{-6}$~MWh; day 1 starts full). Price conditions do persist from day to day,
+so when the reference is the 7-day mean the daily gaps $d_i$ are positively correlated with
+the next day's (correlation 0.05 to 0.35 on walk-forward and backward). A standard error
+computed from the sums of $d_i$ over blocks of seven consecutive days allows for that. Against
+the 7-day mean it is up to 1.6 times larger (blend, lossless: 198 instead of 156 on
+walk-forward, $z$ from 5.4 to 4.3; 276 instead of 175 on the backward split, $z$ from 4.1 to
+2.6). Between close variants it is no larger (blend against the net pair: 58 to 82 instead of
+63 to 92). Recomputed with 7-day blocks wherever the daily revenues were at hand, the cells
+behind the findings called separated in this note stay beyond two standard errors (net-load inputs
+2.3 to 4.1, forest alone 2.4 to 4.2, three seeds against one 2.2 to 2.9, the lossless-LP net
+for the lossy battery 2.0 to 4.4 in the cells that were beyond two, the forest's day summaries
+2.3 and 2.4 on walk-forward, the 7-day mean against the median of the seven days 6.3 to 6.8),
+with one exception: inside the blend, the 7-day mean in place of the net pair falls from
+2.0--3.9 to 1.5--3.0 standard errors, so the net as a whole is separated by the net pair alone
+(3.0 to 5.3 above the 7-day mean with blocks), not by that blend comparison.
+
+\emph{Many comparisons.} About 300 comparisons were made, so a few cells beyond two standard
+errors are expected by chance. If the two splits were independent, a gap beyond two standard
+errors in the same direction on both would arise by chance with probability about
+$2\times0.023^2\approx0.1\%$ per comparison, about 0.3 false findings in 300. They are not
+independent (below), so the real rate is higher. A stricter threshold that holds the chance of
+any false finding among 300 comparisons to 5\% (the Bonferroni correction) is $|z|\approx3.8$.
+Beyond it: the net-load inputs (net pair alone 4.5 to 6.2 standard errors below without them),
+the net pair against the 7-day mean (4.5 to 6.7), the forest alone with the seeds averaged on
+walk-forward (4.2 and 4.5 below the blend; 3.4 and 3.7 on the backward split), the lossless-LP
+net alone for the lossy battery on walk-forward (4.1; 1.5 to 2.9 on the other four splits), and,
+as untrained forecasts, the 7-day mean against the median of the seven days (7.4 to 7.9). The
+other separated findings rest on cells between 1.8 and 3.4 and on their repetition across splits
+and batteries: three seeds against one (2.4 to 3.4 for the pair, 2.5 to 2.9 in the blend), the
+forest's day summaries (1.8 to 2.6) and the lossless-LP net for the lossy battery inside the
+blend (1.6 to 2.8).
+
+\emph{The splits are not independent.} The walk-forward and backward splits score the same 183
+days of April to September, with models fitted on different days; the other three splits score
+all 366 days. Agreement across the splits therefore shows that a result does not depend on
+how the training days are cut, not that it has been replicated on new data.
+
+Table~\ref{tab:ref} gives the reference totals.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lrrr}
+\toprule
+forecast (walk-forward, 275 days) & price error & lossless & lossy\\
+\midrule
+7-day mean (reference) & 8.91 & 86,120 & 77,624\\
+net trained through the lossless LP, alone & 15.59 & \pe{86,774}{150} & \pe{78,132}{157}\\
+net trained through the lossy LP, alone & 12.66 & \pe{86,832}{162} & \pe{78,389}{171}\\
+net pair, alone & 13.71 & \pe{86,891}{155} & \pe{78,431}{163}\\
+forest, alone & 5.54 & \pe{85,928}{329} & \pe{77,583}{334}\\
+deployed blend \eqref{eq:blend} & 10.55 & \pe{86,970}{156} & \pe{78,512}{160}\\
+true prices as the forecast & 0 & \pe{89,353}{211} & \pe{80,962}{196}\\
+\bottomrule
+\end{tabular}
+\caption{Walk-forward totals in dollars, $\pm$ against the 7-day mean. Price error is the mean
+absolute error in \$/MWh over the $275\times24$ hours. The deployed blend recovers 26\%
+(lossless) and 27\% (lossy) of the gap between the 7-day mean and the true prices.}
+\label{tab:ref}
+\end{table}
+
+\subsection{Normalisation}\label{sec:norm}
+Both models work in units of the past week (\code{ess/features.py}, \code{scales} and
+\code{\_net\_load\_scale}). For day $i$, with $\Lambda_i$ the past week's $168$ prices and $F_i$
+its $168$ net-load forecasts,
+\begin{align}
+m_i&=\operatorname{median}(\Lambda_i), &
+\sigma_i&=\max\Bigl\{\tfrac{1}{168}\textstyle\sum_{h,k}\bigl|\Lambda_{i,h,k}-m_i\bigr|,\ 1\Bigr\},
+\label{eq:pscale}\\
+n_i&=\operatorname{mean}(F_i), &
+\nu_i&=\max\bigl\{\operatorname{std}(F_i),\ 500\bigr\}.
+\label{eq:lscale}
+\end{align}
+$m_i$ (\$/MWh) is the \emph{centre} of the week's prices and $\sigma_i$ (\$/MWh) their
+\emph{scale}: the mean absolute deviation about the median, never below 1~\$/MWh. $n_i$ and
+$\nu_i$ (MW) are the mean and the population standard deviation of the week's net-load
+forecasts, the latter never below 500~MW. The normalised quantities are
+\[
+y_{i,h}=\frac{\lam_{i,h}-m_i}{\sigma_i},\qquad
+\tilde\Lambda_{i,h,k}=\frac{\Lambda_{i,h,k}-m_i}{\sigma_i},\qquad
+\tilde f_{i,h}=\frac{f_{i,h}-n_i}{\nu_i},\qquad
+\tilde F_{i,h,k}=\frac{F_{i,h,k}-n_i}{\nu_i},
+\]
+and a forecast $\hat y_{i,h}$ in normalised units becomes a price in dollars by
+\begin{equation}
+\lamh_{i,h}=m_i+\sigma_i\,\hat y_{i,h}.
+\label{eq:back}
+\end{equation}
+Each piece has a reason.
+\begin{itemize}
+\item \emph{Why relative to the past week at all.} The price level moves through the year:
+$m_i$ runs from 14.04 to 97.85~\$/MWh and $\sigma_i$ from 6.90 to 58.76 (median 14.99). In
+dollars a model would have to learn every level separately. In units of the week it learns
+how today differs from the past week, which carries over from one season to the next. A model
+on unnormalised prices was not tested; this is the design reason.
+\item \emph{Why the median for the centre.} A single spike hour pulls the mean of 168 prices: an
+hour 400~\$/MWh above the others moves the mean by $400/168\approx2.4$~\$/MWh, the median by at
+most the gap between two neighbouring sorted prices. Over the year, the week's mean minus its
+median ranges from $-24.4$ to $+34.7$~\$/MWh.
+\item \emph{Why the mean absolute deviation for the scale.} One hour that is $M$~\$/MWh above
+the rest of the week adds about $M/168$ to the mean absolute deviation but up to about
+$M/\sqrt{168}\approx M/13$ to the standard deviation (that much when $M$ is large against
+$\sqrt{168}$ times the week's spread; for $M=400$ and a weekly standard deviation of 15 it adds
+about 19, against 2.4), so the standard deviation reacts far more to a spike. The standard deviation of the same 168 prices is 1.11 to 3.12 times $\sigma_i$
+(median 1.28), and the ratio is largest in the weeks with spikes, exactly where a scale that one
+hour can inflate would shrink every other hour of the week. The standard deviation was not
+tested as the scale.
+\item \emph{Why the floor of 1~\$/MWh.} It prevents a division by zero in a week whose prices
+were all equal. It is never active on the 366 days.
+\item \emph{Why the plain mean and standard deviation for net load, and the 500~MW floor.} Net
+load has no spikes of the kind prices have: in units of $\nu_i$ the net-load forecasts of the
+year lie between $-3.31$ and $2.63$, while normalised prices reach $45.4$. $n_i$ lies between
+7,993 and 26,352~MW and $\nu_i$ between 4,084 and 10,002~MW; the floor, like the price floor,
+only guards against division by zero and is never active.
+\end{itemize}
+The normalised true prices of the year range from $-5.50$ to $45.43$ (mean $-0.233$, standard
+deviation 1.827); only 25 of the 8,784 hours have $y>10$.
+
+\emph{What the scale does to the schedule.} Multiplying a forecast by a positive number changes
+no plan, for either battery (the feasible set does not depend on the forecast). For the
+lossless battery the plan depends only on the order of the 24 forecast values and on which of
+them are negative; adding the same constant to every hour changed no lossless plan on the 275
+walk-forward days (shifts from $-20$ to $+100$~\$/MWh), although it can in general, when it
+makes a late-hour price negative. For the lossy battery the level matters: shifting the
+deployed forecast by $\pm5$~\$/MWh changes the lossy plan on 65 to 70 of the 275 days (one-day
+plans from an empty battery). In \eqref{eq:back}, $\sigma_i$ stretches the day's forecast
+about $m_i$: it does not change the order of the hours, so it changes the lossless plan only by
+changing which hours are negative. Its main effect on the net is the weight it gives each day
+in training (Section~\ref{sec:loss}).
+
+Figure~\ref{fig:outputs} shows what the three forecasts look like on one day.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{model_outputs}
+\caption{The three forecasts for 15 April, each made by models fitted on the days before
+April, drawn with the true price (heavy solid line) and the 7-day mean of past prices (thin
+dash-dot line); the three panels have the same price scale. (a) The net pair (dashed) has the
+hours in nearly the right order but exaggerates the swing of the day: 111~\$/MWh from its
+highest to its lowest hour, against 84 for the true price, because its loss does not tie it to
+the level or the spread of the prices (Section~\ref{sec:netlimits}). (b) The forest (dotted)
+stays close to the true price (swing 75) and is mostly hidden under it. (c) The blend
+\eqref{eq:blend} (thin solid line with open circles) lies between the two, nearer the net pair
+(swing 101).}
+\label{fig:outputs}
+\end{figure}
+
+Over the 275 walk-forward days the pattern is the same: the median daily swing is 49.6~\$/MWh
+for the true price, 78.4 for the net pair, 49.1 for the forest and 69.8 for the blend, and the
+mean level is 30.8, 36.4, 30.9 and 34.7~\$/MWh.
+
+%======================================================================
+\section{The neural net}\label{sec:net}
+
+\subsection{The model and its trained numbers}\label{sec:net-model}
+For day $i$ and hour $h$ the net computes, in normalised units,
+\begin{equation}
+\hat y_{i,h}=\bar y_{i,h}+v\T\tanh\bigl(A\,\tilde u_{i,h}+a\bigr)+v_0+b_h,
+\qquad\lamh_{i,h}=m_i+\sigma_i\,\hat y_{i,h}
+\label{eq:net}
+\end{equation}
+(\code{ess/mlp.py}, \code{MLP} and \code{predict}). The symbols:
+\begin{center}
+\small
+\begin{tabular}{lp{9.4cm}r}
+\toprule
+symbol & meaning & trained numbers\\
+\midrule
+$\bar y_{i,h}$ & the \emph{base}: mean of the hour's normalised price over the past 7 days
+(Section~\ref{sec:base}) & computed\\
+$\tilde u_{i,h}\in\R^{19}$ & the 19 inputs of hour $h$, each standardised (Section~\ref{sec:inputs}) &
+computed\\
+$A\in\R^{16\times19}$, $a\in\R^{16}$ & weights and biases of the hidden layer of 16 units
+(Section~\ref{sec:hidden}) & $304+16$\\
+$\tanh$ & the hyperbolic tangent, applied to each of the 16 entries & --\\
+$v\in\R^{16}$, $v_0\in\R$ & output weights and output bias & $16+1$\\
+$b\in\R^{24}$ & one offset $b_h$ per hour of the day & $24$\\
+$m_i$, $\sigma_i$ & centre and scale of the past week's prices \eqref{eq:pscale} & computed\\
+\bottomrule
+\end{tabular}
+\end{center}
+The trained numbers are $\theta=(A,a,v,v_0,b)$. Counted term by term: $16\times19=304$ weights
+of the hidden layer, $16$ hidden biases, $16$ output weights, one output bias and $24$ hour
+offsets, $304+16+16+1+24=361$. With $H$ hidden units the count is $19H+H+H+1+24=21H+25$: 109,
+193, 361, 697 and 1,369 for $H=4$, 8, 16, 32 and 64. One of the 361 is redundant, because
+$v_0$ and $b_h$ enter only through their sum $v_0+b_h$; 360 are free. The 19 means and 19
+standard deviations used to standardise the inputs are computed from the training rows and
+are not trained.
+
+The same 361 numbers serve all 24 hours. The net is evaluated on 24 rows per day, one per
+hour, so a year gives $366\times24=8{,}784$ training rows, and the hour enters through four of
+the inputs (Section~\ref{sec:inputs}). Each net is the mean of three such networks, fitted
+from three random starts (seeds 0, 1, 2; Section~\ref{sec:seeds}): the term
+$v\T\tanh(A\tilde u+a)+v_0+b_h$ of \eqref{eq:net} is then the mean of the three networks' terms. Two nets
+are trained, one through the lossless LP and one through the lossy LP relaxation
+(Section~\ref{sec:loss}), and their average is the net pair,
+\begin{equation}
+\lamh^{\net}_i=\tfrac12\bigl(\lamh^{\net,\,\mathrm{lossless}}_i+\lamh^{\net,\,\mathrm{lossy}}_i\bigr).
+\label{eq:pair}
+\end{equation}
+In all, $2\times3\times361=2{,}166$ trained numbers, stored in \code{artifacts/mlp.npz} (21,528
+bytes). Figure~\ref{fig:nn} draws one network.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.45\linewidth]{nn_diagram}
+\caption{One network of \eqref{eq:net}. Left: the 19 standardised inputs $\tilde u_{i,h}$ of one
+hour (circles). Middle: the 16 hidden units; each computes $\tanh$ of a weighted sum of all 19
+inputs plus its bias. Right: the output, a weighted sum of the 16 hidden units plus $v_0$.
+Every line is one trained weight: $19\times16=304$ on the left, $16$ on the right. Not drawn:
+the base $\bar y_{i,h}$ and the 24 hour offsets $b_h$, which are added to the output, and the
+16 hidden biases.}
+\label{fig:nn}
+\end{figure}
+
+\emph{The correction is bounded.} Every entry of $\tanh(\cdot)$ lies strictly between $-1$ and
+$1$, so whatever the inputs,
+\begin{equation}
+\bigl|v\T\tanh(A\tilde u+a)+v_0+b_h\bigr|<\|v\|_1+|v_0|+\max_h|b_h| .
+\label{eq:bound}
+\end{equation}
+For the six shipped networks the right-hand side is 5.2 to 5.7 (in units of $\sigma_i$), and
+5.49 and 5.56 for the three-seed means of the two nets: the forecast of a net stays within
+about $5.5\,\sigma_i$ of the 7-day mean. The bound is nearly reached. The largest correction on
+the year (in sample) is $5.30\,\sigma_i$ for the lossless net and $5.39\,\sigma_i$ for the lossy
+net, both on 6 September at hour 20, where the 7-day mean is 170.0~\$/MWh, the nets forecast
+291.9 and 293.9 and the price is 275.1. The correction is not small on ordinary days either:
+its mean size is $0.913\,\sigma_i$ and $0.830\,\sigma_i$ (15.6 and 14.5~\$/MWh) for the two nets
+and $0.812\,\sigma_i$ (14.1~\$/MWh) for the net pair.
+
+\subsection{The base, and why the net predicts a correction to it}\label{sec:base}
+The base is the mean of each hour over the past seven days, in normalised units,
+\begin{equation}
+\bar y_{i,h}=\tfrac17\textstyle\sum_{k=1}^{7}\tilde\Lambda_{i,h,k},
+\qquad m_i+\sigma_i\,\bar y_{i,h}=\tfrac17\textstyle\sum_{k=1}^{7}\Lambda_{i,h,k},
+\label{eq:base}
+\end{equation}
+so in dollars it is exactly the 7-day mean (checked to $10^{-13}$ on all $366\times24$ hours).
+The net adds a correction to it instead of predicting the price from nothing, for four
+reasons.
+\begin{enumerate}
+\item \emph{A strong start.} The output layer starts at zero (Section~\ref{sec:hidden}), so
+before training the net \emph{is} the 7-day mean, which already earns 86,120 / 77,624 on
+walk-forward. Training only has to learn what the 7-day mean gets wrong.
+\item \emph{The 7-day mean is the best forecast that needs no training.} Used directly as the
+forecast, it earns more than every other simple candidate on both splits and both batteries
+(Table~\ref{tab:bases}); it is above the others by 1.5 to 7.9 standard errors and beyond two
+in 18 of the 20 cells. Revenue almost always rises with the number of days averaged (in 15 of
+the 16 steps from one window to the next longer one; the exception is the lossy battery on the
+backward split, where 3 days earn 88,011 and 5 days 87,996), while the price error moves the
+other way: yesterday's prices have the smallest price error and the lowest revenue of the
+means (and of all six for the lossless battery; for the lossy battery the median of the seven
+days earns less still). Seven days is all the history the scheduler is given.
+\item \emph{With the net on top, a base still helps a little.} Without a base (the net must
+build the whole profile from the same 19 inputs) the blend is lower in all four cells of
+Table~\ref{tab:base-net}, by 0.3 to 2.0 standard errors, and the net pair alone by 0.4 to 2.8;
+the pair's price error rises from 13.7 to 18.3~\$/MWh on walk-forward. With yesterday's prices
+as the base the result is level with the 7-day mean (signs differ between the splits); with
+the median of the seven days it is lower on walk-forward by 2.4 standard errors in the blend
+and 3.8 for the pair alone.
+\item \emph{The net re-weights the base rather than fighting it.} The derivative of the net's
+output with respect to each lag, averaged over rows and networks, plus the $1/7$ that the base
+gives each lag, is the effective weight of that lag: 0.62 on yesterday, 0.11, 0.15, 0.11, 0.06,
+0.05 on two to six days ago and 0.11 on a week ago. So the forecast leans on yesterday, and
+the base supplies the rest of the daily shape.
+\end{enumerate}
+The base keeps one number per hour and is not smoothed: a polynomial of degree 20 fitted to the
+24 values, with nearly the same price error, earns \pe{85,645}{106} / \pe{77,100}{113} against
+86,120 / 77,624 for the 24 means (Note~2). Neighbouring hours decide the schedule, and a smooth
+curve blurs them.
+
+\emph{Verdict.} The 7-day mean as an untrained forecast is separated from shorter windows and
+from the median. A base under the net against no base: lower in all eight cells (pair and
+blend) but beyond two standard errors in only one blend cell, so not separated in the blend.
+The 7-day mean against yesterday's prices as the base: not separated. The 7-day mean is kept
+because it is the best untrained forecast, which makes the start of training strong, and
+because it is also the run-time fallback when both models fail (Section~\ref{sec:runtime}).
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrr}
+\toprule
+forecast, nothing trained & fwd lossless & fwd lossy & bwd lossless & bwd lossy & price error, fwd / bwd\\
+\midrule
+7-day mean (reference) & 86,120 & 77,624 & 97,372 & 88,517 & 8.91 / 11.71\\
+mean of the last 5 days & \pe{85,806}{121} & \pe{77,061}{149} & \pe{97,173}{129} & \pe{87,996}{151} & 8.77 / 11.20\\
+mean of the last 3 days & \pe{85,573}{157} & \pe{76,865}{175} & \pe{97,045}{168} & \pe{88,011}{184} & 8.26 / 10.19\\
+mean of the last 2 days & \pe{85,285}{201} & \pe{76,789}{205} & \pe{96,734}{215} & \pe{87,626}{261} & 8.01 / 9.71\\
+yesterday's prices & \pe{84,649}{264} & \pe{76,428}{276} & \pe{95,853}{305} & \pe{87,198}{325} & 7.43 / 8.99\\
+median of the 7 days & \pe{84,737}{176} & \pe{76,238}{183} & \pe{96,131}{164} & \pe{87,136}{187} & 8.65 / 11.62\\
+\bottomrule
+\end{tabular}
+\caption{Untrained candidates for the base, used directly as the forecast; totals in dollars,
+$\pm$ against the 7-day mean (bwd: all 274 days).}
+\label{tab:bases}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+base under the net & fwd lossless & fwd lossy & bwd$'$ lossless & bwd$'$ lossy\\
+\midrule
+7-day mean (deployed; reference) & 86,848 & 78,403 & 96,498 & 88,218\\
+no base & \pe{86,780}{90} & \pe{78,219}{92} & \pe{96,422}{81} & \pe{88,195}{78}\\
+yesterday's prices & \pe{86,887}{67} & \pe{78,505}{71} & \pe{96,407}{59} & \pe{88,169}{64}\\
+median of the 7 days & \pe{86,620}{96} & \pe{78,180}{94} & -- & --\\
+\bottomrule
+\end{tabular}
+\caption{The base with the net on top. Each cell is the blend $0.7\times$(net pair with that
+base) $+\,0.3\times$forest, the mean of three net seed sets (0--2, 10--12, 20--22), $\pm$ against
+the same for the deployed base. bwd$'$: backward split without 5 August. The median was fitted
+on walk-forward only.}
+\label{tab:base-net}
+\end{table}
+
+\subsection{The 19 inputs}\label{sec:inputs}
+The inputs of hour $h$ are 15 numbers $z_{i,h}$ that describe that hour and its day, and the
+hour itself as four harmonics (\code{ess/features.py}, \code{local\_features};
+\code{ess/mlp.py}, \code{inputs}):
+\[
+u_{i,h}=\bigl(z_{i,h},\ \sin\omega_h,\ \cos\omega_h,\ \sin2\omega_h,\ \cos2\omega_h\bigr)\in\R^{19},
+\qquad\omega_h=\frac{2\pi(h-1)}{24},
+\]
+with $\bar F_{i,h}=\tfrac17\sum_k\tilde F_{i,h,k}$ and hour indices taken cyclically within the day.
+Table~\ref{tab:inputs} lists them one by one. They fall into four groups: seven lagged prices
+of the same hour, five net-load terms, three day summaries and four hour harmonics.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rlp{7.7cm}rr}
+\toprule
+\# & input & what it measures, and why it is there & all & shape\\
+\midrule
+0 & $\tilde\Lambda_{i,h,1}$ & price of hour $h$ yesterday: the latest price of the same hour.
+Prices persist from day to day; the net gives this input the most weight of all. & 10.11 & 4.76\\
+1--5 & $\tilde\Lambda_{i,h,k}$, $k=2..6$ & price of hour $h$ two to six days ago: the rest of the
+hour's history, which lets the net re-weight the base (Section~\ref{sec:base}). & 0.41--2.01 &
+0.24--1.00\\
+6 & $\tilde\Lambda_{i,h,7}$ & price of hour $h$ on the same weekday last week: the weekly
+pattern (net load is lowest on weekends). & 0.72 & 0.35\\
+7 & $\tilde f_{i,h}$ & today's net-load forecast for hour $h$, the one input about today itself;
+net load sets which generators must run and so the price. & 8.89 & 2.86\\
+8 & $\tilde f_{i,h}-\bar F_{i,h}$ & gap to the past week's mean forecast of that hour. The base is
+the past week's mean price of the hour, so this says how far today's load is from the load
+behind the base. & 4.26 & 2.33\\
+9 & $\tilde f_{i,h}-\tilde F_{i,h,1}$ & change from yesterday's forecast of that hour: how far
+today's load is from the load behind yesterday's price, the lag with the most weight. & 1.89 &
+1.13\\
+10 & $\tilde f_{i,h+1}-\tilde f_{i,h-1}$ & ramp of the forecast across the hour (a two-hour
+difference; at hours 1 and 24 it wraps within the same day): how fast load is changing, which
+the level alone does not show. & 0.79 & 0.40\\
+11 & $(L_{i,h,1}-F_{i,h,1})/\nu_i$ & yesterday's forecast error at hour $h$, the only use of the
+realised load: whether the load forecast has been running high or low. & 0.39 & 0.37\\
+12 & $\operatorname{mean}_h\tilde f_{i,h}$ & today's mean net load against the past week (coded as
+the mean of input 8, the same number because $\bar F$ has mean zero over the day). & 7.32 &
+2.14\\
+13 & $\operatorname{mean}_h\tilde\Lambda_{i,h,1}$ & yesterday's mean price against the week's
+median. & 5.21 & 1.14\\
+14 & $\max_h\tilde f_{i,h}-\min_h\tilde f_{i,h}$ & today's peak-to-trough net-load range. Inputs
+12--14 are the same for the 24 hours of a day and are the only way an hour's correction can
+depend on the rest of the day. & 5.40 & 0.92\\
+15--18 & $\sin\omega_h,\dots,\cos2\omega_h$ & the hour of day as two harmonics: they let the effect
+of every other input change over the day. & 0.81--1.65 & 0\\
+\bottomrule
+\end{tabular}
+\caption{The 19 inputs (\code{ess/features.py}, \code{local\_features}). Prices are in units of
+$\sigma_i$, net loads in units of $\nu_i$. ``all'': mean absolute change, in \$/MWh at the median
+$\sigma_i$ of 14.99, of the net's output (the six-network average, base and $b_h$ held fixed)
+when the input is shuffled across all 8,784 rows of the year, averaged over 50 shuffles.
+``shape'': the same when whole days are swapped with the hour kept, counting only the part that
+changes the shape of the day (each day's mean change removed); zero for the harmonics by
+construction. Whole groups shuffled together (7 lagged prices, 5 net-load terms, 3 day
+summaries, 4 harmonics, all 19): ``all'' 7.36, 11.94, 10.96, 2.64, 14.97; ``shape'' 4.28, 5.28,
+2.75, 0, 8.12. Shipped nets, in sample.}
+\label{tab:inputs}
+\end{table}
+
+\emph{How much each input matters.} The shuffle columns of Table~\ref{tab:inputs} say how much
+the fitted output depends on an input, not what the input is worth in revenue (that is the
+ablation below). Three things carry the net: yesterday's price of the hour, today's net-load
+forecast with its gap to the week, and the day summaries. Lags 2 to 7, the ramp and yesterday's
+forecast error each move the output by about 2~\$/MWh or less. Two cautions. A single-column shuffle
+creates combinations never seen in training (yesterday's price unrelated to the other six
+lags), which is why lag 1 alone (10.11) moves the output more than the seven lags shuffled
+together (7.36). And most of the day summaries' effect moves the whole day up or down (shape
+part 2.75 of 10.96~\$/MWh), which does not change the lossless schedule at all.
+
+\emph{The net responds to shape, not level.} The day summaries enter with negative slopes that
+cancel the level of the per-hour inputs. If every hour of today's net-load forecast rises by
+$d$, inputs 7, 8, 9 and 12 together move the output by $(0.506+0.678+0.334-1.351)\,d=+0.17\,d$;
+if every hour of yesterday's price rises by $d$, inputs 0 and 13 give $(0.473-0.487)\,d=-0.01\,d$
+(average derivatives over rows and networks). The net reads the within-day shape of net load
+and of yesterday's prices, which is what the schedule needs (Section~\ref{sec:loss}).
+
+\emph{Standardisation.} Each input $k$ is standardised over the training rows,
+$\tilde u_{i,h,k}=(u_{i,h,k}-\mu_k)/s_k$, with $\mu_k$ and $s_k$ the mean and population standard
+deviation of column $k$ over the $24N$ rows; they are stored with the weights and reused at run
+time. The raw inputs have very different spreads (standard deviation 1.45 to 1.60 for the lags,
+0.19 for yesterday's forecast error, mean 2.87 for the net-load range). After standardisation
+every input enters $A\tilde u$ on the same scale, so the random start of $A$ treats all inputs
+alike, and the hidden units start where $\tanh$ is close to linear: over the training rows the
+initial values of $A\tilde u+a$ have a standard deviation of 0.54 to 0.60 for the three seeds,
+and fewer than 0.7\% of them exceed 2 in absolute value. Lagged prices have heavy tails (up to
+21 standard deviations after standardisation, while their 99th percentiles are 2.2 to 2.6) and
+yesterday's forecast error reaches 11.5; $\tanh$ keeps such values from dominating
+(Section~\ref{sec:hidden}). A net without standardisation was not tested.
+
+\emph{Why the hour enters as sines and cosines.} The hour of day is circular: hour 24 is next to
+hour 1 of the next day. As a single number $1,\dots,24$, the step from 24 to 1 would be 23 times
+the step between any other neighbours. With the four harmonics every hour is a point on a closed
+curve. The distance between the 4-vectors of consecutive hours is
+$\sqrt{4-2\cos(\pi/12)-2\cos(\pi/6)}=0.5797$ for all 24 pairs, including hour 24 to hour 1, and
+every distance depends only on the gap between the hours (modulo 24); the 24 vectors are
+distinct. One detail: with two harmonics the farthest hours are 7 apart (distance 2.50), not
+12 apart (distance 2.00), because the second harmonic repeats every 12 hours. Before
+standardisation each harmonic has mean 0 and standard deviation $1/\sqrt2$ over the 24 hours
+(stored $\mu_k=0$, $s_k=0.7071$), so the net sees $\sqrt2\sin\omega_h$ and so on. With two harmonics even a linear function of the inputs can
+have two peaks a day, morning and evening (Figure~\ref{fig:outputs}); with one harmonic it has
+one. Anything finer is left to the offsets $b_h$ and the price lags of the hour.
+
+\emph{How many harmonics.} Walk-forward, three seed sets averaged, blend, $\pm$ against two
+harmonics (86,848 / 78,403): none \pe{86,772}{55} / \pe{78,366}{54}; one \pe{86,866}{59} /
+\pe{78,444}{55}; three \pe{86,790}{39} / \pe{78,365}{33}; 24 indicator columns (one per hour, 39
+inputs) \pe{86,724}{60} / \pe{78,258}{73}. The indicator columns are about two standard errors
+lower; one and three harmonics are within 1.5. Not separated: two harmonics is one of several
+encodings that work equally well, kept for the reason just given.
+
+\emph{What the data say about the groups.} Each group was removed and the net refitted with
+everything else unchanged, with three seed sets, on walk-forward and backward
+(Table~\ref{tab:ablation}).
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+inputs of the net & fwd lossless & fwd lossy & bwd$'$ lossless & bwd$'$ lossy\\
+\midrule
+all 19 (deployed; reference) & 86,848 & 78,403 & 96,498 & 88,218\\
+without the 7 lagged prices (12 inputs) & \pe{86,760}{74} & \pe{78,416}{63} & \pe{96,472}{74} & \pe{88,301}{73}\\
+without the 5 net-load terms (14) & \pe{86,548}{94} & \pe{77,978}{114} & \pe{96,139}{112} & \pe{87,631}{133}\\
+without the 3 day summaries (16) & \pe{86,791}{57} & \pe{78,289}{62} & \pe{96,574}{45} & \pe{88,317}{57}\\
+without the 4 harmonics (15) & \pe{86,772}{55} & \pe{78,366}{54} & \pe{96,429}{60} & \pe{88,181}{71}\\
+only net-load terms and harmonics (9) & \pe{86,809}{87} & \pe{78,485}{77} & \pe{96,493}{88} & \pe{88,374}{79}\\
+only lagged prices and harmonics (11) & \pe{86,491}{119} & \pe{77,897}{129} & \pe{96,128}{127} & \pe{87,599}{135}\\
+offsets $b_h$ fixed at zero & \pe{86,817}{52} & \pe{78,457}{58} & \pe{96,563}{41} & \pe{88,258}{35}\\
+7-day mean in place of the net pair & \pe{86,525}{125} & \pe{78,138}{130} & \pe{96,199}{124} & \pe{87,760}{117}\\
+\bottomrule
+\end{tabular}
+\caption{Input groups of the net. Each cell is $0.7\times$(net pair fitted with those inputs)
+$+\,0.3\times$forest, the mean over three net seed sets (0--2, 10--12, 20--22), $\pm$ against the
+same for all 19 inputs. bwd$'$: backward split without 5 August. Settings were not re-tuned for
+the smaller input sets.}
+\label{tab:ablation}
+\end{table}
+
+\begin{itemize}
+\item \emph{Net-load terms: separated.} Without them the blend is lower by 3.2 to 4.4 standard
+errors in all four cells, and every seed set lies below the whole seed range of the deployed
+forecast; the net pair alone falls by 4.5 to 6.2 standard errors, to about the 7-day mean (with
+lags and harmonics only it earns 86,125 / 77,355 against 86,120 / 77,624). The blend without
+them earns about what $0.7\times$7-day mean$+0.3\times$forest earns (86,525 / 78,138). This is
+the one input group the data clearly support: the net's gain over the 7-day mean rests on the
+net-load forecast.
+\item \emph{Net-load terms and harmonics alone (9 inputs)} are within 2.0 standard errors of all
+19 in every cell, pair and blend.
+\item \emph{Lagged prices, day summaries, harmonics, offsets $b_h$: not separated.} Without the
+lags the pair alone is lower for the lossless battery by 1.7 to 1.9 standard errors and not
+lower for the lossy one ($-0.4$ and $+1.1$); the blend is within 1.2. The day summaries go opposite ways on the two splits
+($-1.0$ / $-1.8$ on walk-forward, $+1.7$ / $+1.8$ on backward). Without the harmonics the blend is
+lower in all four cells, by 0.5 to 1.4. The offsets have no measurable effect.
+\item \emph{The net as a whole: separated.} With the 7-day mean in place of the net pair the
+blend is lower by 2.0 to 3.9 standard errors in all four cells (1.5 to 3.0 with 7-day blocks,
+Section~\ref{sec:read}); the net pair alone is 4.5 to 6.7 above the 7-day mean.
+\end{itemize}
+\emph{Why these 19, honestly.} They were chosen by design: the same hour's price history,
+today's net load and how it differs from last week and from yesterday, the day's context, and
+the hour of day. The ablation confirms that the net-load terms carry the gain; it cannot tell
+a small help from no help for the other groups, because effects under about two standard
+errors (roughly 120 to 200 dollars) are not detectable in one year, and because the groups
+overlap (the base is the mean of the lags; inputs 8 and 12 have correlation 0.81; $\tilde f$
+and $\cos\omega$ have 0.74), so one group can stand in for another. Only groups were removed,
+never single inputs. ``19'' is the count that this design produces, not a tuned number.
+
+\subsection{The hidden layer}\label{sec:hidden}
+\emph{What one unit computes.} Hidden unit $j$ ($j=1,\dots,16$) forms a weighted sum of the 19
+inputs and passes it through $\tanh$:
+\begin{equation}
+\xi_{i,h,j}=a_j+\textstyle\sum_{k=1}^{19}A_{jk}\,\tilde u_{i,h,k},\qquad
+\zeta_{i,h,j}=\tanh\bigl(\xi_{i,h,j}\bigr)\in(-1,1).
+\label{eq:unit}
+\end{equation}
+$\xi_j$ is constant on parallel planes in the 19-dimensional input space, and $\tanh$ turns it
+into a smooth step from $-1$ to $+1$ across them: near $\xi_j=0$ the unit is close to linear
+($\tanh 0.5=0.46$), beyond $|\xi_j|=2$ it is nearly flat ($\tanh2=0.96$). The row $A_{j\cdot}$
+sets the direction of the step, $a_j$ its position, and the length of $A_{j\cdot}$ its
+steepness. The correction $\sum_jv_j\zeta_{i,h,j}+v_0$ is a weighted sum of 16 such steps, each
+in its own direction. Because every unit sees all 19 inputs, the effect of one input can
+depend on the others: the effect of today's net load, for instance, can differ between the
+morning and the evening, since the hour harmonics enter the same units. With enough units such
+a sum can approximate any continuous function of the inputs on a closed and bounded set (the
+universal approximation theorem), so the number of units sets how flexible the correction can be.
+
+\emph{Why one hidden layer.} The limit is the data, not the model class. With 366 days, larger
+nets fit the training days better and new days no better (Table~\ref{tab:insample}), so more
+flexibility has nothing to work with. Two tests of more complex nets:
+\begin{itemize}
+\item \emph{Two and three hidden layers} of 16 $\tanh$ units each, everything else as deployed
+(seeds 0--2). In the blend they earn \pe{86,866}{85} / \pe{78,441}{71} and \pe{86,873}{86} /
+\pe{78,505}{75} on walk-forward against 86,970 / 78,512, and \pe{96,556}{80} / \pe{88,271}{69}
+and \pe{96,570}{104} / \pe{88,308}{101} on the backward split without 5 August against
+96,464 / 88,241: below on one split and above on the other, never by more than 1.2 standard
+errors. As the pair alone: \pe{86,827}{71} / \pe{78,355}{82} and \pe{86,724}{89} /
+\pe{78,405}{84} against 86,891 / 78,431 on walk-forward. Not separated.
+\item \emph{Attention across the 24 hours} (Note~4): a transformer layer, in which each hour's
+correction is computed from a weighted mix of all 24 hours' inputs with weights that themselves
+depend on the inputs; 2,585 parameters, trained with the same loss. Over nine settings it earns 86,713 to 86,907 and 78,266 to 78,497 in place of the net
+pair in the blend: below the deployed blend (86,970 / 78,512) in all eighteen totals, by 0.2 to
+2.5 standard errors, with seven times the parameters. Its best setting, \pe{86,907}{85} /
+\pe{78,480}{82}, is within 0.8 standard errors.
+\end{itemize}
+One layer is the smallest of the structures that work equally well; it is kept because it is
+small (361 numbers), fast, and easy to inspect (the bound \eqref{eq:bound} has no counterpart
+for deeper nets that is as simple).
+
+\emph{Why 16 units.} 4, 8, 32 and 64 units were fitted (Table~\ref{tab:netset}). In the blend no
+size is separated from 16: on walk-forward the alternatives are 0.9 to 2.3 standard errors
+below the deployed row, but against the mean of the six seed sets of the deployed setting
+they are between $-1.6$ and $+1.2$, and on the backward split without 5 August they are within
+1.9 standard errors in both directions. 8 and 16 cannot be
+told apart; 4 units leave the net slightly short on one split ($-2.0$ for the pair alone on
+walk-forward); more than 16 gains nothing, and as a pair alone 32 and 64 units are 1.8 to 2.9
+standard errors lower on the backward split. In sample the revenue keeps rising with size
+(119,837 for 4 units to 120,364 for 64, lossless), out of fold it does not: the extra
+flexibility fits the training days only. 16 is one of several sizes that work equally well,
+kept in the middle of the flat range; its cost is no reason to go smaller, because fit time
+hardly depends on the size (Section~\ref{sec:opt}).
+
+\emph{Why $\tanh$.} Three properties.
+\begin{itemize}
+\item \emph{Bounded.} $|\tanh|<1$ makes the correction bounded \eqref{eq:bound}: on inputs unlike
+any in training (lags reach 21 standard deviations) the forecast stays within about
+$5.5\,\sigma_i$ of the 7-day mean. A ReLU unit, $\max(0,\xi)$, is unbounded.
+\item \emph{Smooth and centred at zero.} Its derivative $1-\tanh^2$ is defined everywhere and
+equals 1 at zero, so with standardised inputs and small initial weights the units start in
+their near-linear range (Section~\ref{sec:inputs}) and the first steps adjust a nearly linear
+correction. After training the units use both ranges: $|\zeta|>0.9$ on 11.5\% (lossless net) and
+14.0\% (lossy net) of unit evaluations, $|\zeta|>0.99$ on 1.3\% and 1.7\%.
+\item \emph{Tested against ReLU.} With ReLU units the pair's forecast moves a lot (6.96~\$/MWh
+mean absolute difference on walk-forward) but the totals do not: in the blend
+\pe{86,770}{84} / \pe{78,513}{83} on walk-forward and \pe{96,610}{71} / \pe{88,220}{76} on the
+backward split without 5 August, against 86,970 / 78,512 and 96,464 / 88,241; the lossless sign
+reverses between the splits. Not separated. $\tanh$ is kept for the bound.
+\end{itemize}
+
+\emph{Why a linear output.} The correction is a price in units of $\sigma_i$ and must be able to
+take either sign and whatever size the data need. A squashing function on the output would cap
+it at a fixed number of $\sigma_i$ chosen in advance; with a linear output the cap is
+\eqref{eq:bound}, which training sets. Not tested.
+
+\emph{Why the output layer starts at zero.} $A$ and $a$ start uniform on
+$\pm1/\sqrt{19}=\pm0.229$ (the PyTorch default for a layer with 19 inputs, drawn from the seed);
+$v$, $v_0$ and $b$ start at exactly zero (\code{torch.nn.init.zeros\_} in \code{ess/mlp.py}).
+Three consequences:
+\begin{enumerate}
+\item Before training the forecast equals the 7-day mean (checked to $10^{-13}$~\$/MWh on all 366
+days), a good forecast rather than random noise.
+\item At the first step the gradient of the loss with respect to $A$ and $a$ is exactly zero,
+because it passes through $v$ \eqref{eq:grads}. The first step moves only $v$, $v_0$ and $b$ by
+the loss (the weight decay alone moves every entry of $A$ and $a$ by about the step size towards
+zero, Section~\ref{sec:opt}).
+\item The distance training moves the forecast away from the 7-day mean is measured by the size
+of $v$, which the number of steps and the step size control (Section~\ref{sec:opt}).
+\end{enumerate}
+A random start of the output layer was not tested; the zero start is chosen for these reasons.
+
+\subsection{The loss: training for the schedule}\label{sec:loss}
+\subsubsection*{The plan and the regret}
+Write the scheduling LP of one day as a cost minimisation over the set $\cP$ of feasible net
+purchases $p\in\R^{24}$ (Note~3; $\cP$ is a \emph{polytope}, a bounded set cut out by finitely many
+linear inequalities). For a cost vector $\kappa\in\R^{24}$ (a forecast or the true prices),
+\begin{equation}
+\pstar(\kappa)\in\argmin_{p\in\cP}\ \kappa\T p,\qquad\text{revenue}=-\lam\T p .
+\label{eq:pstar}
+\end{equation}
+(Note~4 writes the cost vector as $v$; here $v$ is the output weights of the net.)
+In training $\cP=\cP(0)$ is the set of one-day plans from an empty battery, the downstream
+problem as deployed: in the closed loop 274 of the 275 walk-forward days start with an empty
+battery. The lossless net uses the lossless LP (efficiency $\eta=1$). The lossy net uses the
+\emph{LP relaxation} of the lossy problem ($\eta=0.95$, Note~3), which also allows charging and
+discharging in the same hour. The relaxation keeps $\cP$ a polytope, which the loss below
+needs. It is exact on days without negative prices; with the true prices it charges and
+discharges in the same hour on 142 of the 366 days (850 hours, every one with a negative
+price), so its true-price revenue is an upper bound on what the real battery can earn (113,532
+against 110,776 for the deployed lossy scheduler over the year, 2.5\% higher). The LP is built
+once in the HiGHS solver and re-solved with new costs (\code{ess/spo.py}, \code{LPOracle}); its optimal
+costs agree with the scheduler's LP to $3\cdot10^{-13}$ dollars.
+
+The scheduler plays $\pstar(\lamh)$ and is paid on $\lam$. What it loses against knowing $\lam$
+is the \emph{regret}
+\begin{equation}
+\ell(\lamh;\lam)=\lam\T\pstar(\lamh)-\lam\T\pstar(\lam)\ \ge\ 0,
+\label{eq:regret}
+\end{equation}
+the cost of the plan made from the forecast minus the cost of the best plan, both at the true
+prices. It is never negative, because $\pstar(\lam)$ is the cheapest plan at the true prices.
+
+\subsubsection*{Why the regret cannot be minimised by gradient descent}
+The optimum of an LP lies at a vertex of $\cP$. As $\lamh$ changes continuously, $\pstar(\lamh)$
+stays at the same vertex until the forecast's comparison of some hours changes, and then jumps
+to another vertex. So $\ell$ is piecewise constant in $\lamh$: its gradient is zero almost
+everywhere and undefined at the jumps, and gradient descent on it would never move. For the
+lossless battery the plan depends only on the order and the signs of the 24 forecast values
+(Section~\ref{sec:norm}), so $\ell$ is constant on every set of forecasts with the same order and
+signs.
+
+\subsubsection*{Why not train on squared price error}
+The lossless plan reads only the order of the hours (and which prices are negative); the lossy
+plan reads mostly the order (Note~4: the true order recovers about three quarters of what the
+lossy battery loses to perfect foresight). Squared price error is almost all level and size of
+swing: the part due to the order of the hours is 1 to 6\% of every forecast's squared error
+(Note~4). The evidence (Note~4): the same net trained for 300 steps on squared error of $y$ with
+weight decay $10^{-3}$ has a price error of 5.83~\$/MWh and earns \pe{84,384}{251} /
+\pe{76,807}{227} against the 7-day mean's 86,120 / 77,624, 6.9 and 3.6 standard errors
+\emph{below} it; with weight decay 1 it earns \pe{86,511}{127} / \pe{78,283}{131} against the
+SPO+ net pair's 86,891 / 78,431, 3.0 and 1.1 standard errors below (and that weight decay was
+picked by looking at validation revenue, which favours it). In place of the net pair in the
+blend: \pe{85,551}{174} / \pe{77,580}{161} and \pe{86,681}{119} / \pe{78,376}{120} against
+86,970 / 78,512. The squared-error net with the deployed weight decay is far below on
+walk-forward, the split on which it was evaluated (8.2 and 5.8 standard errors in the blend);
+with weight decay 1 it is 2.4 / 1.1 standard errors below in the blend on walk-forward and
+below the net pair alone in seven of the eight totals of the other four splits (by 0.6 to 1.9
+each). Meanwhile the SPO+ nets have the largest price errors in Table~\ref{tab:ref} and earn
+more than the 7-day mean and the forest, whose price errors are far smaller.
+
+\subsubsection*{Partial minimisation}
+Take the schedule out of the problem and keep only the cost vector:
+\begin{equation}
+g(\kappa)=\min_{p\in\cP}\ \kappa\T p .
+\label{eq:g}
+\end{equation}
+For each fixed $p$, $\kappa\mapsto\kappa\T p$ is linear, so $g$ is a minimum of linear functions
+and therefore \emph{concave}. A minimiser is a \emph{supergradient}: for every other cost
+vector $\kappa'$,
+\begin{equation}
+g(\kappa')=\min_{p\in\cP}\kappa'^{\top}p\ \le\ \kappa'^{\top}\pstar(\kappa)
+=g(\kappa)+\pstar(\kappa)\T(\kappa'-\kappa),
+\label{eq:super}
+\end{equation}
+so the plane through $(\kappa,g(\kappa))$ with slope $\pstar(\kappa)$ lies above $g$ everywhere;
+where the minimiser is unique, $\nabla g(\kappa)=\pstar(\kappa)$ (Danskin's theorem). One LP
+solve gives both $g(\kappa)$ and a supergradient, with no differentiation through the solver.
+
+\subsubsection*{The SPO+ loss}
+The regret can be bounded in three steps. Add and subtract $2\lamh\T\pstar(\lamh)=2g(\lamh)$:
+\begin{align}
+\ell(\lamh;\lam)&=(\lam-2\lamh)\T\pstar(\lamh)+2g(\lamh)-g(\lam)\notag\\
+&\le\max_{p\in\cP}\,(\lam-2\lamh)\T p+2g(\lamh)-g(\lam)\notag\\
+&\le\max_{p\in\cP}\,(\lam-2\lamh)\T p+2\lamh\T\pstar(\lam)-\lam\T\pstar(\lam)
+\;=:\;L(\lamh;\lam).
+\label{eq:spo}
+\end{align}
+The first inequality holds because $\pstar(\lamh)$ is one of the plans in the maximum; the
+second uses $g(\lamh)\le\lamh\T\pstar(\lam)$, which is \eqref{eq:super} with $\kappa'=\lamh$,
+$\kappa=\lam$.
+Since $\max_p(\lam-2\lamh)\T p=-g(2\lamh-\lam)$,
+\begin{equation}
+L(\lamh;\lam)=-g\bigl(2\lamh-\lam\bigr)+2\lamh\T\pstar(\lam)-\lam\T\pstar(\lam).
+\label{eq:spo2}
+\end{equation}
+This is the SPO+ loss (``smart predict, then optimise'') of Elmachtoub and Grigas (2022). Its
+three terms: the last is the cost of the best plan at the true prices, a constant; the middle
+is what that best plan would cost at the doubled forecast, linear in $\lamh$; the first is the
+cost, at the true prices, of the best plan for the exaggerated cost vector $2\lamh-\lam$ minus
+twice its cost at the forecast. The vector $2\lamh-\lam=\lamh+(\lamh-\lam)$ moves every hour of
+the forecast as far again in the direction of its own error: the first term evaluates the plan
+that a forecast with twice the errors would choose. Properties, each checked on the 275 walk-forward
+days with the out-of-fold forecasts:
+\begin{itemize}
+\item \emph{An upper bound that is zero at the truth.} $L(\lamh;\lam)\ge\ell(\lamh;\lam)\ge0$ by
+\eqref{eq:spo}, and $L(\lam;\lam)=-g(\lam)+\lam\T\pstar(\lam)=0$. So $L=0$ forces the regret to
+zero. The converse fails, and the bound is loose: for the blend the mean $L$ is 92.06 dollars
+per day against a mean regret of 8.67 under the lossless LP (82.94 against 8.09 under the
+relaxed lossy LP), $L$ and the regret have a correlation of only 0.09 to 0.28 over days, and
+$L>0$ on days with zero regret. Minimising $L$ is therefore not the same as minimising the
+regret; $L$ is a convex stand-in that shares its zero.
+\item \emph{Convex in $\lamh$.} $-g$ is convex (minus a concave function), $2\lamh-\lam$ is affine
+in $\lamh$, and a convex function of an affine map is convex; the other two terms are affine.
+This holds for a fixed choice of $\pstar(\lam)$: on the few days with two equal true prices
+(4 to 5 of 366) the LP has several optimal plans, $L$ depends on which one is used, and the code
+draws it again every 10 steps (below). Midpoint tests on 6,325 pairs of forecasts per LP found
+no violation.
+\item \emph{A subgradient from two LP solves.} By \eqref{eq:super}, $-\pstar(\kappa)$ is a
+subgradient of $-g$ at $\kappa$; the chain rule through $\kappa=2\lamh-\lam$ multiplies it by 2,
+and the middle term contributes $2\pstar(\lam)$:
+\begin{equation}
+q=2\bigl(\pstar(\lam)-\pstar(2\lamh-\lam)\bigr)\ \in\ \partial_{\lamh}L(\lamh;\lam).
+\label{eq:subgrad}
+\end{equation}
+A gradient step moves $\lamh$ by $-q$ times a step size. Where the best plan buys more in hour
+$h$ than the plan for the exaggerated costs ($q_h>0$), the step lowers $\lamh_h$, which makes the
+plan made from the forecast more inclined to buy in that hour; and the other way round. Each
+entry is at most $2(2.5+2.5)=10$~MWh in size; under the lossless LP only the values $-10$, $-5$,
+0, 5, 10 occur, and 68\% of the entries are zero for the blend (62\% under the relaxed lossy
+LP). Where $L$ is differentiable, $q$ equals the finite-difference derivative (largest gap
+$9\cdot10^{-10}$).
+\end{itemize}
+Table~\ref{tab:spo} gives the loss and the regret of the forecasts. Each net has the lower loss
+of the two nets under its own LP (lossless net 92.86 against 95.70 under the lossless LP, lossy
+net 83.60 against 94.32 under the relaxed lossy LP), as it should, and the blend has the lowest
+loss and regret of all under both.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lrrrr}
+\toprule
+& \multicolumn{2}{c}{lossless LP} & \multicolumn{2}{c}{relaxed lossy LP}\\
+forecast (walk-forward, out of fold) & mean $L$ & mean regret & mean $L$ & mean regret\\
+\midrule
+7-day mean & 112.49 & 11.76 & 109.87 & 12.09\\
+net trained through the lossless LP & 92.86 & 9.38 & 94.32 & 11.91\\
+net trained through the lossy LP & 95.70 & 9.17 & 83.60 & 8.22\\
+net pair & 93.09 & 8.95 & 85.87 & 8.93\\
+forest & 113.01 & 12.45 & 100.42 & 11.31\\
+deployed blend & 92.06 & 8.67 & 82.94 & 8.09\\
+\bottomrule
+\end{tabular}
+\caption{SPO+ loss $L$ \eqref{eq:spo2} and regret $\ell$ \eqref{eq:regret} in dollars per day,
+mean over the 275 walk-forward days, one-day plans from an empty battery as in training.
+$L\ge\ell$ on every day for every row.}
+\label{tab:spo}
+\end{table}
+
+\subsubsection*{The training problem and the weight $1/\sigma_i$}
+The net is trained on
+\begin{equation}
+\min_{\theta}\ J(\theta)=\frac1N\sum_{i=1}^{N}\frac{1}{\sigma_i}\,
+L\bigl(\lamh_i(\theta);\lam_i\bigr)+\frac{\rho}{2}\|\theta\|_2^2,\qquad\rho=10^{-3}.
+\label{eq:train}
+\end{equation}
+$L$ is convex in $\lamh$, but $J$ is not convex in $\theta$. Swapping two hidden units (their
+rows of $A$ and their entries of $a$ and $v$) changes no forecast and no term of $J$, so every
+minimiser has copies elsewhere in $\theta$, and the point halfway between two of them is in
+general worse; a convex function cannot have that, since its minimisers form a convex set.
+This is why the result depends on the random start (Section~\ref{sec:seeds}).
+
+\emph{Why the weight $1/\sigma_i$.} For $c>0$ the plans do not change when all costs are multiplied
+by $c$, so $L(c\lamh;c\lam)=c\,L(\lamh;\lam)$. Hence
+$L(\lamh_i;\lam_i)/\sigma_i=L(\lamh_i/\sigma_i;\lam_i/\sigma_i)$: the loss of the day with prices
+measured in units of its week's scale. Without the weight, a day in the most volatile week
+($\sigma_i=58.76$) would count about 8.5 times as much as the same relative mistake in the calmest
+week ($\sigma_i=6.90$), and the few volatile weeks would decide the fit. With the weight, the
+gradient that reaches the net's output has the same size on every day ($q_i/N$, below). The
+price of this choice: the net is trained on a loss measured against each week's scale, not in
+dollars, although the volatile weeks hold more of the money. Training on the unweighted loss,
+in dollars, was not tested. One caution: $L/\sigma_i$ is
+\emph{not} the SPO+ loss of the centred prices $(\lam-m_i)/\sigma_i$. A shift of all costs changes
+the plan through the energy left at the end of the day and, for the lossy LP, through the
+losses; for the net pair's forecasts the two losses differ on 75 (lossless) and 273 (lossy) of
+the 275 days. The LP always sees prices in dollars.
+
+\emph{The chain rule down to the weights.} With $\lamh_i=m_i\mathbf1+\sigma_i\hat y_i$ and $q_i$
+from \eqref{eq:subgrad} evaluated at $\lamh_i$,
+\begin{equation}
+\partial_{\hat y_i}\Bigl(\frac1N\frac1{\sigma_i}L(\lamh_i;\lam_i)\Bigr)\ \ni\
+\frac1N\frac1{\sigma_i}\,\sigma_i\,q_i=\frac{q_i}{N}.
+\label{eq:dy}
+\end{equation}
+$\sigma_i$ cancels: the gradient that reaches the net's output is $q_i/N$, in MWh, of the same size
+on every day. Write $G_{i,h}=q_{i,h}/N$. Through \eqref{eq:net} and \eqref{eq:unit}, using
+$\frac{d}{d\xi}\tanh\xi=1-\tanh^2\xi$, the gradient of $J$ with respect to each trained number is
+\begin{align}
+\frac{\partial J}{\partial b_h}&=\sum_iG_{i,h}+\rho\,b_h,\qquad
+\frac{\partial J}{\partial v_0}=\sum_{i,h}G_{i,h}+\rho\,v_0,\qquad
+\frac{\partial J}{\partial v_j}=\sum_{i,h}G_{i,h}\,\zeta_{i,h,j}+\rho\,v_j,\notag\\
+\frac{\partial J}{\partial a_j}&=\sum_{i,h}G_{i,h}\,v_j\bigl(1-\zeta_{i,h,j}^2\bigr)+\rho\,a_j,\qquad
+\frac{\partial J}{\partial A_{jk}}=\sum_{i,h}G_{i,h}\,v_j\bigl(1-\zeta_{i,h,j}^2\bigr)\tilde u_{i,h,k}+\rho\,A_{jk}.
+\label{eq:grads}
+\end{align}
+Each offset $b_h$ collects the gradient of its own hour over all days; $v_0$ and $v$ collect all
+rows; the hidden layer's gradient passes through $v_j$ and through $1-\zeta^2$, which is small when
+a unit saturates. At the start $v=0$, so the gradient of $A$ and $a$ is only the weight-decay
+term.
+
+\emph{Weight decay, exactly as the code applies it.} The \code{weight\_decay} argument of
+\code{torch.optim.Adam}, set to $\rho$, adds $\rho\theta$ to the gradient of every trained number (one parameter
+group: $A$, $a$, $v$, $v_0$ and $b$) before Adam's running averages are updated. That is the same as
+the term $\frac\rho2\|\theta\|_2^2$ in \eqref{eq:train}: training with \code{weight\_decay=0} and the
+penalty added to the loss gives the same weights to $2\cdot10^{-16}$. It is not the decoupled
+decay of AdamW and not a shrink by $(1-\alpha\rho)$ per step. Its size: $\frac\rho2\|\theta\|^2$ grows
+from 0.0027 to 0.0073 (lossless) and 0.0083 (lossy) during training, against a loss term
+$\frac1N\sum_iL_i/\sigma_i$ that falls from 7.2 to 4.0 and 3.5. Its effect on revenue is in
+Section~\ref{sec:opt}.
+
+\emph{What the code computes.} \code{spo\_plus} in \code{ess/spo.py} returns the scalar
+\[
+S(\theta)=\frac1N\sum_i\frac1{\sigma_i}\,\lamh_i(\theta)\T q_i
+\]
+with $q_i$ held constant. Its gradient in $\theta$ is exactly that of the loss term of $J$, which
+is all the optimiser needs; its value is not the loss. For each day
+\[
+L(\lamh_i;\lam_i)=\lamh_i\T q_i+\bigl[\lam_i\T\pstar(2\lamh_i-\lam_i)-\lam_i\T\pstar(\lam_i)\bigr],
+\]
+and the bracket, the true-price regret of the plan for the exaggerated costs, is never
+negative, so $S$ is below the weighted loss and usually negative: for the blend on the
+walk-forward days under the lossless LP, $\frac1N\sum_iL_i/\sigma_i=6.599$ while $S=-2.104$.
+Progress must be read from $L$. In sample (all 366 days, seed 0) the weighted loss falls at
+every checkpoint and is flat by step 100:
+\begin{center}
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+step & 0 & 10 & 30 & 60 & 90 & 119\\
+\midrule
+lossless net, $\frac1N\sum_iL_i/\sigma_i$ & 7.158 & 5.645 & 4.565 & 4.176 & 4.017 & 3.984\\
+lossy net, $\frac1N\sum_iL_i/\sigma_i$ & 7.132 & 5.226 & 4.307 & 3.782 & 3.550 & 3.505\\
+\bottomrule
+\end{tabular}
+\end{center}
+In dollars per day the mean regret falls from 11.29 to 7.66 (lossless) and from 13.05 to 7.06
+(lossy) over the 120 steps; these are training-set numbers.
+
+\emph{The plans for the true prices.} $\pstar(\lam_i)$ does not depend on $\theta$. It is solved at
+steps $0,10,\dots,110$ and kept in between; $\pstar(2\lamh_i-\lam_i)$ is solved at every step. On a
+day with two equal true prices the LP has several optimal plans and the solver may return
+another one at the next refresh; in training this happened on 4 (lossless) and 3 (lossy) of the
+366 days. One fit therefore solves $3\times(120+12)\times366=144{,}936$ LPs.
+
+\subsection{The optimiser and every setting}\label{sec:opt}
+The settings (\code{config.json}, key \code{mlp}; \code{ess/mlp.py}, \code{MLP.fit}):
+\begin{center}
+\small
+\begin{tabular}{lp{10.6cm}}
+\toprule
+optimiser & Adam, $\beta_1=0.9$, $\beta_2=0.999$, $\epsilon=10^{-8}$; full batch (all $N$ training
+days in every step); double precision\\
+steps & 120 (\code{epochs})\\
+step size & $\alpha_k=0.01\cdot\tfrac12\bigl(1+\cos(\pi k/120)\bigr)$ at step $k=0,\dots,119$ (cosine
+decay): 0.01 at $k=0$, 0.005 at $k=60$, $1.7\cdot10^{-6}$ at $k=119$; the 120 steps add up to 0.605\\
+weight decay & $\rho=10^{-3}$ on all 361 numbers, added to the gradient (Section~\ref{sec:loss})\\
+start & $A$, $a$ uniform on $\pm1/\sqrt{19}$ from the seed; $v=0$, $v_0=0$, $b=0$\\
+seeds & 0, 1, 2; each net is the mean of the three networks\\
+plans at the true prices & solved at steps $0,10,\dots,110$\\
+training days & $N=366$ for the shipped nets (\code{train.py}), the latest 365 in a refit, the
+fold's training days in validation\\
+\bottomrule
+\end{tabular}
+\end{center}
+\emph{Adam.} Let $\vartheta$ be one of the 361 trained numbers and $g$ its (sub)gradient of $J$
+at step $k$, weight decay included. Adam keeps a running average $\bar g$ of $g$ and
+$\overline{g^2}$ of $g^2$, both starting at zero, and moves the number by
+\begin{equation}
+\bar g\leftarrow0.9\,\bar g+0.1\,g,\quad \overline{g^2}\leftarrow0.999\,\overline{g^2}+0.001\,g^2,\quad
+\vartheta\leftarrow\vartheta-\alpha_k\,\frac{\bar g/(1-0.9^{k+1})}{\sqrt{\overline{g^2}/(1-0.999^{k+1})}+\epsilon}.
+\label{eq:adam}
+\end{equation}
+The divisions by $1-0.9^{k+1}$ and $1-0.999^{k+1}$ undo the pull towards zero of averages that
+start at zero. The ratio is close to $\pm1$ while the gradient keeps its sign and size, and
+smaller when it flips, so in steady running each number moves by up to about $\alpha_k$ per
+step whatever the size of its gradient. (When a gradient jumps after being near zero for a
+while, the ratio can briefly reach $(1-\beta_1)/\sqrt{1-\beta_2}\approx3.2$.) This matters here
+because the gradients differ greatly in size between numbers: those of $A$ and $a$ pass through
+$v$ and $1-\zeta^2$ \eqref{eq:grads} and are zero at the start. It also explains a detail of the
+first step: the gradients of $A$ and $a$ are then only $\rho A$ and $\rho a$, and Adam moves
+every entry of $A$ and $a$ by about $\alpha_0=0.01$ towards zero whatever the value of $\rho$. Adam was not compared with other
+optimisers; it is the standard choice for small nets and is kept for the reason above.
+
+\emph{Full batch, cosine decay, double precision.} Not tested; chosen because: with at most 366
+days one step costs one LP solve per day anyway, and using all days gives the exact
+subgradient of \eqref{eq:train} and a deterministic fit for a given seed; the cosine decay makes the last steps
+tiny ($\alpha_{119}=1.7\cdot10^{-6}$), so the result does not depend on where an oscillation
+happens to stop; double precision keeps the small differences between plans and forecasts exact
+and makes a fit reproducible (a line-for-line copy of the training loop reproduces the shipped
+weights with a largest difference of 0.0).
+
+\emph{The evidence for the numerical settings.} Each alternative in Table~\ref{tab:netset} changes
+one setting and keeps everything else as deployed; it was fitted out of fold on walk-forward and
+backward and run through the closed loop inside the blend.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrrcc}
+\toprule
+& \multicolumn{2}{c}{walk-forward} & \multicolumn{2}{c}{backward without 5 August} &
+\multicolumn{2}{c}{$z$ against seed-set mean}\\
+setting of the net & lossless & lossy & lossless & lossy & fwd & bwd$'$\\
+\midrule
+deployed (reference) & 86,970 & 78,512 & 96,464 & 88,241 & & \\
+\midrule
+4 hidden units & \pe{86,747}{95} & \pe{78,437}{88} & \pe{96,465}{96} & \pe{88,247}{89} & $-1.6$ / $+0.4$ & $-0.7$ / $+0.5$\\
+8 hidden units & \pe{86,905}{45} & \pe{78,472}{47} & \pe{96,534}{71} & \pe{88,303}{75} & $+0.9$ / $+1.2$ & $+0.4$ / $+1.7$\\
+32 hidden units & \pe{86,893}{65} & \pe{78,408}{49} & \pe{96,501}{46} & \pe{88,132}{74} & $+0.6$ / $-0.1$ & $-0.2$ / $-1.2$\\
+64 hidden units & \pe{86,837}{75} & \pe{78,443}{70} & \pe{96,408}{54} & \pe{88,087}{82} & $-0.3$ / $+0.5$ & $-1.6$ / $-1.7$\\
+2 hidden layers of 16 & \pe{86,866}{85} & \pe{78,441}{71} & \pe{96,556}{80} & \pe{88,271}{69} & -- & --\\
+3 hidden layers of 16 & \pe{86,873}{86} & \pe{78,505}{75} & \pe{96,570}{104} & \pe{88,308}{101} & -- & --\\
+ReLU units & \pe{86,770}{84} & \pe{78,513}{83} & \pe{96,610}{71} & \pe{88,220}{76} & $-1.3$ / $+1.4$ & $+1.4$ / $+0.1$\\
+60 steps & \pe{86,724}{103} & \pe{78,299}{94} & \pe{96,453}{75} & \pe{88,243}{76} & $-1.9$ / $-1.6$ & $-1.0$ / $+0.5$\\
+240 steps & \pe{86,816}{78} & \pe{78,446}{66} & \pe{96,429}{96} & \pe{88,028}{79} & $-0.7$ / $+0.7$ & $-1.0$ / $-2.7$\\
+step size 0.003 & \pe{86,766}{102} & \pe{78,430}{91} & \pe{96,481}{79} & \pe{88,333}{89} & $-1.1$ / $+0.2$ & $-0.4$ / $+1.7$\\
+step size 0.03 & \pe{86,952}{58} & \pe{78,468}{55} & \pe{96,530}{87} & \pe{88,119}{73} & $+1.4$ / $+0.9$ & $+0.2$ / $-1.4$\\
+weight decay 0 & \pe{86,897}{48} & \pe{78,447}{44} & \pe{96,521}{44} & \pe{88,272}{45} & $+1.0$ / $+1.0$ & $+0.2$ / $+1.1$\\
+weight decay $10^{-4}$ & \pe{86,960}{9} & \pe{78,514}{5} & \pe{96,501}{43} & \pe{88,223}{38} & $+2.2$ / $+2.5$ & $-0.3$ / $+0.3$\\
+weight decay $10^{-2}$ & \pe{86,924}{27} & \pe{78,484}{23} & \pe{96,544}{71} & \pe{88,250}{43} & $+1.5$ / $+1.7$ & $+0.8$ / $+0.9$\\
+1 seed (seed 0) & \pe{86,749}{79} & \pe{78,403}{69} & \pe{96,469}{51} & \pe{88,153}{75} & $-1.9$ / $-0.2$ & $-1.1$ / $-0.8$\\
+1 seed (seed 1) & \pe{86,970}{36} & \pe{78,459}{47} & \pe{96,417}{62} & \pe{88,140}{54} & $+2.1$ / $+0.8$ & $-1.6$ / $-1.3$\\
+1 seed (seed 2) & \pe{86,818}{73} & \pe{78,356}{63} & \pe{96,455}{51} & \pe{88,095}{69} & $-0.8$ / $-1.2$ & $-1.0$ / $-1.4$\\
+8 seeds (100--107) & \pe{86,831}{68} & \pe{78,373}{66} & \pe{96,492}{57} & \pe{88,204}{59} & $-0.7$ / $-1.1$ & $-0.6$ / $-0.2$\\
+18 seeds (fwd) / 12 seeds (bwd) & \pe{86,852}{68} & \pe{78,429}{61} & \pe{96,480}{45} & \pe{88,180}{57} & $-0.2$ / $+0.5$ & $-1.1$ / $-1.0$\\
+\bottomrule
+\end{tabular}
+\caption{Settings of the net, each in the deployed blend $0.7\times$net pair$+0.3\times$forest.
+Totals in dollars, $\pm$ against the deployed row (nets with seeds 0--2). Each alternative was
+fitted with seeds 0--2. Last two columns: $z$ (lossless / lossy) of the same alternative against
+the mean of the deployed setting's three-seed sets (six on walk-forward, four on backward),
+which removes the luck of the shipped seeds; ``--'': not computed. Seed range of the deployed
+blend: 86,725--86,970 / 78,269--78,517 (fwd), 96,447--96,615 / 88,113--88,320 (bwd$'$).}
+\label{tab:netset}
+\end{table}
+
+How to read Table~\ref{tab:netset}. Against the deployed row every alternative looks low on
+walk-forward (every lossless total is below it, one by less than a dollar and the others by 0.3
+to 2.8 standard errors), because
+the deployed row is the top of its own seed range. Against the mean of the seed sets the signs
+are mixed and no alternative is beyond two standard errors in the same direction on both
+splits. That comparison has its own bias: an alternative that barely moves the forecast inherits
+the luck of seeds 0--2 (weight decay $10^{-4}$ moves the blend by 0.08~\$/MWh and shows as $+2.2$
+/ $+2.5$). About 150 cells were compared, so isolated cells at 2 to 3 standard errors are
+expected by chance.
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+setting (net pair alone) & in sample, lossless & in sample, lossy & price error &
+$\|A\|$ & $\|v\|$\\
+\midrule
+4 hidden units & \pe{119,837}{78} & \pe{107,902}{81} & 16.16 & 2.06 & 0.90\\
+8 hidden units & \pe{119,891}{67} & \pe{107,910}{66} & 17.06 & 2.59 & 1.01\\
+deployed (reference) & 120,013 & 108,014 & 16.90 & 3.22 & 1.12\\
+32 hidden units & \pe{120,197}{60} & \pe{108,259}{72} & 15.61 & 4.63 & 1.22\\
+64 hidden units & \pe{120,364}{73} & \pe{108,491}{97} & 14.82 & 6.20 & 1.40\\
+60 steps & \pe{119,799}{78} & \pe{107,763}{73} & 15.36 & 2.77 & 0.78\\
+240 steps & \pe{120,417}{85} & \pe{108,572}{98} & 17.58 & 4.16 & 1.78\\
+step size 0.003 & \pe{119,753}{112} & \pe{107,948}{93} & 12.57 & 2.63 & 0.55\\
+step size 0.03 & \pe{120,427}{84} & \pe{108,499}{88} & 17.03 & 4.24 & 1.82\\
+weight decay 0 & \pe{120,029}{20} & \pe{108,059}{34} & 17.18 & 3.37 & 1.12\\
+weight decay $10^{-2}$ & \pe{119,920}{45} & \pe{108,011}{41} & 16.19 & 2.92 & 1.13\\
+\bottomrule
+\end{tabular}
+\caption{In sample: each setting fitted on all 366 days and its net pair run through the closed
+loop on the same 366 days; totals $\pm$ against the deployed setting; price error in sample, \$/MWh. On the same days the 7-day
+mean earns 118,689 / 106,286, the true prices 122,821 / 110,993, and the deployed pair out of
+fold 119,554 to 119,597 / 107,552 to 107,664 (qtr, m3, ilv). $\|A\|$: Frobenius norm of the
+first layer, $\|v\|$: length of the output weights (seed-0 network through the lossless LP).}
+\label{tab:insample}
+\end{table}
+
+\emph{Hidden units, steps, step size: more fit that does not carry over.} In sample the revenue
+rises steadily with the number of units (119,837 to 120,364), with the number of steps (119,799
+to 120,417) and with the step size (119,753 to 120,427) (Table~\ref{tab:insample}); out of fold
+none of the three rises (Table~\ref{tab:netset}). More units, more steps or a larger step make
+the net fit its own training days more closely, and that extra fit does not carry over to new
+days. The deployed pair earns 120,013 / 108,014 on days it was trained on and 119,554 to 119,597
+/ 107,552 to 107,664 on the same days out of fold: about 420 to 460 (lossless) and 350 to 460
+(lossy) dollars of the in-sample total do not carry over. As shares of the gap between the 7-day
+mean and the true prices: 32\% / 37\% in sample, 21 to 22\% / 27 to 29\% out of fold.
+
+\emph{Steps and step size act together.} The output layer starts at zero, so the length of $v$
+measures how far training has moved the forecast from the 7-day mean. Steps and step size set it
+(0.55 for step size 0.003 up to 1.82 for 0.03), weight decay does not (1.12 to 1.13). Out of
+fold the same shows in the forecasts: the mean absolute distance of the pair from the 7-day mean
+on walk-forward is 8.0~\$/MWh (step size 0.003), 10.6 (60 steps), 11.9 (deployed), 13.6 (240 steps)
+and 14.6 (step size 0.03), and the pair's price error follows it (10.2, 12.7, 13.7, 14.9, 16.2,
+against 8.9 for the 7-day mean) while revenue stays within noise. So 120 steps of at most 0.01 is
+a choice of how far to move from the 7-day mean, a form of early stopping: the net stops while
+it is still close enough to the 7-day mean that its fit carries over. Price error cannot be used
+to choose these settings: it gets worse as the net moves away from the 7-day mean, while revenue
+does not.
+
+Each setting in turn:
+\begin{itemize}
+\item \emph{120 steps.} 60 steps is beyond two standard errors for both batteries on walk-forward
+against the deployed row (\pe{86,724}{103} / \pe{78,299}{94}), but only 1.6 to 1.9 against the
+seed-set mean and level on the backward split; 240 steps is 2.0 standard errors below for the
+lossless battery on walk-forward against the deployed row ($-0.7$ against the seed-set mean) and
+2.7 below for the lossy battery on the backward split (\pe{88,028}{79} against 88,241). No cell favours 60 or
+240 over 120 by more than 0.7 standard errors. Not separated: 120 is the middle of a flat range;
+the cost is proportional to the number of steps (60 steps take about half the time, 240 about
+twice).
+\item \emph{Step size 0.01.} 0.003 and 0.03 are within the noise. 0.03 leans slightly above in the
+blend: pooled over three seed sets it earns \pe{86,901}{51} / \pe{78,457}{50} against 86,848 /
+78,403 on walk-forward ($+1.0$ / $+1.1$) and \pe{96,584}{65} / \pe{88,211}{51} against 96,498 /
+88,218 on the backward split without 5 August; with seeds 0--2 it is above the deployed row on
+the blocked-quarter, third-month and fourth-week splits by 0.1 to 1.8 standard errors and raises
+the blend's price error from 10.55 to 12.25~\$/MWh. As a net pair alone it leans the other way
+($-1.4$ / $-0.7$ pooled on walk-forward). A lean, not a separation; 0.01 is one of several values
+that work equally well.
+\item \emph{Weight decay $10^{-3}$.} No measurable effect: 0, $10^{-4}$ and $10^{-2}$ move the blend
+forecast by 0.08 to 0.38~\$/MWh on walk-forward, less than another set of seeds does (0.65 to
+0.89), and its totals by at most 80 dollars. The penalty is small next to the loss term
+(Section~\ref{sec:loss}), and the number of steps already limits how far the weights move. It is
+a harmless default, not a tuned value.
+\item \emph{Hidden units, layers and $\tanh$:} Section~\ref{sec:hidden}. \emph{Seeds:}
+Section~\ref{sec:seeds}.
+\end{itemize}
+
+\emph{What the settings evidence does not show.} It does not show that the deployed settings are
+best. Apart from ``three seeds rather than one'' and ``not the lossless-LP net alone for the
+lossy battery'' (Section~\ref{sec:seeds}), every comparison of this section is inside the noise:
+standard errors of 30 to 100 dollars, and a seed range of the deployed blend about 245 dollars
+wide on walk-forward. The settings were chosen with the walk-forward days in view, so the
+agreement of the deployed row with the best cells is partly selection. Settings other than the
+step size were fitted with one seed set only.
+
+\emph{Time.} One fit of a net (three seeds, one LP, 366 days) took 16.8 to 17.8~s (17.3 to
+17.8~s through the lossless LP, 16.8 and 17.4~s through the lossy one) on a machine whose load
+average was about 10 on 10 cores, an upper figure; a refit step during a run measured
+7 to 15~s (Section~\ref{sec:refit}). The 144,936 LP solves of a fit, at about 110 to 130
+microseconds each, are 86 to 93\% of that time, so fit time grows with steps $\times$ seeds
+$\times$ days and hardly with the number of hidden units (17.8, 16.5, 17.3, 20.5 and 19.9~s for
+4, 8, 16, 32 and 64 units). Forecasting one day with the six networks of the net pair takes 0.5
+milliseconds.
+
+\subsection{Seeds, and why there are two nets}\label{sec:seeds}
+\emph{Why average three seeds.} $J$ is not convex in $\theta$ \eqref{eq:train}, so the fit depends
+on the random start of $A$ and $a$: the same recipe with another seed gives another network.
+Averaging three networks fitted from different starts reduces that dependence, for the same
+reason any average of forecasts helps (Section~\ref{sec:avg}): the squared error of an average is
+the average squared error minus the spread of the members, and $L$, being convex, is no larger
+for the average than the average of the members' losses. The evidence (Table~\ref{tab:seeds}):
+the three-seed average earns more than the mean of its three one-seed members, by 2.4 to 3.4
+standard errors for the pair alone on both splits and by 2.5 to 2.9 in the blend in three of
+the four cells. This is one of the few settings the data separate. More seeds add nothing
+measurable: against the mean of the three-seed sets, 8 seeds and 18 seeds (12 on backward) are
+within 1.3 standard errors in every cell (for the blend on walk-forward, \pe{86,831}{39} /
+\pe{78,373}{36} and \pe{86,852}{35} / \pe{78,429}{34} against 86,858 / 78,414). Three is kept as
+the smallest number tested that beats one; each seed adds a third to the fit time, which
+matters for the 20~s limit on a refit step (Section~\ref{sec:refit}).
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{llrrr}
+\toprule
+split & forecast & battery & one seed: mean of seeds 0, 1, 2 & three-seed average (deployed)\\
+\midrule
+fwd & net pair alone & lossless & 86,797 & \pe{86,891}{39} ($+2.4$)\\
+fwd & net pair alone & lossy & 78,293 & \pe{78,431}{41} ($+3.4$)\\
+fwd & blend & lossless & 86,846 & \pe{86,970}{45} ($+2.8$)\\
+fwd & blend & lossy & 78,406 & \pe{78,512}{42} ($+2.5$)\\
+bwd$'$ & net pair alone & lossless & 96,439 & \pe{96,539}{38} ($+2.6$)\\
+bwd$'$ & net pair alone & lossy & 88,040 & \pe{88,174}{47} ($+2.9$)\\
+bwd$'$ & blend & lossless & 96,447 & \pe{96,464}{36} ($+0.5$)\\
+bwd$'$ & blend & lossy & 88,130 & \pe{88,241}{38} ($+2.9$)\\
+\bottomrule
+\end{tabular}
+\caption{Three seeds against one, with the same three seeds on both sides. Left: the daily
+revenue of the three one-seed nets averaged before totalling (the reference); right: the net
+that averages the three networks, $\pm$ against the left, $z$ in brackets.}
+\label{tab:seeds}
+\end{table}
+
+\emph{How much the seeds move the result.} Six sets of three seeds on walk-forward (pair alone;
+blend with forest seed 0), $\pm$ against the shipped set 0--2 (86,891 / 78,431 alone, 86,970 /
+78,512 in the blend): seeds 10--12 \pe{86,764}{61} / \pe{78,269}{64} alone and \pe{86,727}{92} /
+\pe{78,298}{77} in the blend; 20--22 \pe{86,836}{35} / \pe{78,342}{56} and \pe{86,846}{55} /
+\pe{78,398}{58}; 30--32 \pe{86,953}{37} / \pe{78,426}{55} and \pe{86,883}{73} / \pe{78,435}{58};
+40--42 \pe{86,814}{45} / \pe{78,307}{59} and \pe{86,852}{57} / \pe{78,433}{55}; 50--52
+\pe{86,859}{33} / \pe{78,383}{44} and \pe{86,869}{71} / \pe{78,404}{66}. A refit that changes
+nothing but the seeds is up to 2.8 standard errors from the shipped row: that is the yardstick
+for every comparison in Table~\ref{tab:netset}.
+
+\emph{Why two nets.} The loss needs a feasible set, and the two batteries have different ones.
+The two LPs read the same forecast differently: with true prices their plans differ in kind (an
+hour charging in one and idle or discharging in the other) on every day, in 21\% of the hours;
+for the deployed forecast the SPO+ subgradients under the two LPs differ in 38\% of the entries.
+The two nets trained through them differ by 7.56~\$/MWh on average (correlation 0.959), order the
+24 hours identically on only 1 of the 275 walk-forward days, and give the same lossless plan on
+147 days and the same relaxed lossy plan on 57.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrrr}
+\toprule
+& \multicolumn{2}{c}{deployed (net pair; reference)} & \multicolumn{2}{c}{lossless-LP net only} &
+\multicolumn{2}{c}{lossy-LP net only}\\
+split & lossless & lossy & lossless & lossy & lossless & lossy\\
+\midrule
+fwd & 86,970 & 78,512 & \pe{86,769}{70} & \pe{78,303}{75} & \pe{86,833}{67} & \pe{78,445}{68}\\
+bwd & 98,082 & 89,751 & \pe{98,054}{81} & \pe{89,627}{77} & \pe{97,721}{363} & \pe{89,371}{331}\\
+bwd$'$ & 96,464 & 88,241 & \pe{96,436}{81} & \pe{88,117}{77} & \pe{96,463}{48} & \pe{88,185}{72}\\
+qtr & 119,686 & 107,762 & \pe{119,630}{65} & \pe{107,593}{82} & \pe{119,461}{103} & \pe{107,534}{87}\\
+m3 & 119,532 & 107,650 & \pe{119,527}{52} & \pe{107,517}{73} & \pe{119,556}{64} & \pe{107,734}{80}\\
+ilv & 119,541 & 107,741 & \pe{119,624}{71} & \pe{107,596}{74} & \pe{119,471}{83} & \pe{107,816}{92}\\
+\bottomrule
+\end{tabular}
+\caption{One net in place of the net pair, inside the blend ($0.7\times$that net$+0.3\times$forest),
+$\pm$ against the deployed blend on the same split. bwd$'$: backward without 5 August.}
+\label{tab:twonets}
+\end{table}
+
+The evidence (Table~\ref{tab:twonets}):
+\begin{itemize}
+\item \emph{The lossless-LP net alone is worse for the lossy battery.} In the blend it is below the
+deployed forecast for the lossy battery on all five splits, by 1.6 to 2.8 standard errors. Used
+alone it is below the net pair alone on all five, by 1.5 to 4.1 (\pe{78,132}{73} against 78,431
+on walk-forward), and more seeds do not repair it (with 18 seeds \pe{78,144}{73}), so the gap
+comes from the LP it was trained through, not from the number of networks. Compared directly,
+the lossy-LP net alone earns more for the lossy battery than the lossless-LP net alone on
+walk-forward (\pe{78,389}{115} against 78,132, $z=+2.2$), every third month ($+2.2$) and every
+fourth week ($+1.7$), and is level on the backward and blocked-quarter splits ($+0.0$, $-0.2$).
+\item \emph{A matched choice is not better than the pair.} Using the lossless-LP net for the
+lossless battery and the lossy-LP net for the lossy battery is not separated from the pair: in
+the blend $-2.9$, $-0.4$, $-0.8$, $-0.1$, $+1.2$ standard errors (lossless) and $-1.0$, $-1.1$,
+$-2.6$, $+1.1$, $+0.8$ (lossy) on fwd, bwd, qtr, m3, ilv.
+\end{itemize}
+So the data support ``the pair is never clearly worse than either single net, and is better than
+the lossless-LP net alone for the lossy battery''; they do not show that the pair beats a
+matched single net. The pair is kept because it is never clearly worse, and because one forecast
+for both batteries keeps a single blend weight and a single run-time path.
+
+\subsection{Refitting during a run}\label{sec:refit}
+The models in \code{artifacts/} are fitted on the whole released year (\code{train.py}). During an
+evaluation run they are refitted on the newest data (\code{ess/online.py}, \code{OnlineRefit};
+\code{refit\_days} $=14$ and \code{refit\_window} $=365$ in \code{config.json}).
+\begin{itemize}
+\item \emph{Every day seen becomes a training row.} Each call keeps the day's inputs $x_i$. The
+next day's inputs contain day $i$'s prices as yesterday's column of $\Lambda$, so one day later
+$(x_i,\lam_i)$ is a complete training row. The rows are those of the training year followed by
+those of the run.
+\item \emph{Every 14 new rows the three models are refitted, one per call.} The lossless-LP net on
+the day the 14th row arrives, the lossy-LP net the next day, the forest the day after; in a run
+of consecutive days that is days 15, 16 and 17, then 29, 30 and 31, and so on. Each is fitted
+with the same loss and settings as \code{train.py} on the latest 365 rows of its day, and is used
+from the forecast of that same day.
+\item \emph{Safeguards.} A step that raises an error keeps the model in use; a step that takes more
+than 20~s turns refitting off for the rest of the run (\code{SLOW\_S}); each prints a warning. A
+call that is not the day after the previous one (by its date and its number of days remaining)
+discards the rows of the run and returns to the stored models. Each battery keeps its own state;
+both see the same days and the seeds are fixed, so they refit to the same models and the
+forecast stays the same for both. With \code{refit\_days} $=0$ the stored models are used
+throughout.
+\end{itemize}
+\emph{What was measured.} Models fitted on January to March only, then run through April to
+December in the evaluator loop with refits that see only past days:
+\begin{center}
+\small
+\begin{tabular}{lrr}
+\toprule
+models during April--December & lossless & lossy\\
+\midrule
+frozen: fitted on January--March, never refitted (reference) & 86,513 & 78,072\\
+refitted every 7 days & \pe{86,877}{111} & \pe{78,486}{105}\\
+refitted every 14 days (deployed) & \pe{86,884}{109} & \pe{78,433}{102}\\
+refitted every 28 days & \pe{86,912}{108} & \pe{78,459}{104}\\
+\bottomrule
+\end{tabular}
+\end{center}
+Refitting every 14 days earns 3.4 / 3.5 standard errors more than the frozen models. The three
+intervals end within 35 (lossless) and 53 (lossy) dollars of each other. They were compared only
+with the frozen row, so no standard error between them is available; the gaps are about a third
+(lossless) and a half (lossy) of the standard errors against the frozen row, and the three
+intervals are treated as level. The slowest call took 12.9~s; a net refit step takes about 7
+to 15~s and the forest about 1~s, against the evaluator's limit of 30~s per day. On the training
+year the evaluator loop with refitting on averages about 1.4~s per day and earns 120,309.86 /
+108,508.85 (in sample: a plumbing and run-time check, not evidence of skill).
+
+\emph{What was not measured.} The test above measures the value of adding months of data to
+models that have seen only winter. Under grading the models start from the whole released year,
+and the gain from refitting them on the days of the run cannot be measured with the released
+data, which has no second year; it is likely smaller.
+
+\emph{Why these settings.} Refitting at all: the price level changes through the year ($m_i$ runs
+from 14.04 to 97.85~\$/MWh), and a model that keeps learning from the newest days can follow such
+changes (the measured gain above). 14 days: 7, 14 and 28 are level; 14 was kept as the middle value, which refits
+about twice a month and spends three calls in fourteen on refitting. 365 days: not tested;
+chosen to keep the training set the size of the one the stored models were fitted on, to keep
+one full year of seasons in it as the oldest day drops out, and to bound the fit time, which
+grows with the number of days, below the 20~s cut-off. The validation numbers of this note do not
+involve refitting: in every split the models are fitted on that split's training days, which on
+walk-forward already means a refit before each month.
+
+\subsection{What the net cannot do}\label{sec:netlimits}
+\begin{itemize}
+\item \emph{It is not a price estimate.} SPO+ ties the net to the order of the hours, not to the
+level or the size of the swing. On walk-forward the net pair is 5.6~\$/MWh too high on average, its
+daily swing is 1.38 times the true one, and within a day its two nets have 1.61 and 1.47 times the
+true standard deviation; its price error, 13.71~\$/MWh, is worse than the 7-day mean's 8.91. The
+lossless battery does not pay for this: moving each day's forecast to the true daily mean changes
+no lossless plan, and dividing each day's deviations from its own mean by that factor and
+moving the day's mean to that of the base brings the two nets' price errors to 8.80 and 8.71
+with lossless revenue unchanged (Note~2). The lossy battery pays a little: with the true
+values dealt out in the forecast's own order the net pair would earn \pe{78,712}{101} against
+78,431 (Note~4). Shifting the whole pair up or down by half a $\sigma_i$ leaves lossless revenue
+unchanged to the dollar and lowers lossy revenue (\pe{78,365}{60} and \pe{78,303}{61} against
+78,431): the level the net learned is the best of those tried for the lossy battery.
+\item \emph{Its correction is bounded} by about $5.5\,\sigma_i$ \eqref{eq:bound}. On 5 August the price
+reaches 420~\$/MWh at hour 20 and the net pair forecasts 198 (Figure~\ref{fig:days}).
+\item \emph{It sees only the past week and today's net-load forecast}: no weather, outages or fuel
+prices; nothing older than seven days except through refitting.
+\item \emph{Each hour's correction depends on that hour's inputs and the three day summaries only};
+the hours do not see each other's inputs directly (the attention variant that does was not better,
+Section~\ref{sec:hidden}).
+\item \emph{It is trained on one-day plans from an empty battery and, for the lossy battery, on the
+LP relaxation}, not on the real lossy battery or the closed loop.
+\item \emph{It gives no measure of its own uncertainty.}
+\item \emph{Its settings are not shown to be best}, only to sit in a flat region
+(Section~\ref{sec:opt}).
+\end{itemize}
+
+%======================================================================
+\section{The random forest}\label{sec:forest}
+
+\subsection{What it predicts, and from which inputs}\label{sec:forest-inputs}
+The forest predicts the normalised price $y_{i,h}=(\lam_{i,h}-m_i)/\sigma_i$ of each hour directly,
+without a base, and is trained on squared error with no reference to the schedule
+(\code{ess/forest.py}, \code{Forest}). Each training row is one hour of one day, $(i,h)$: $8{,}784$
+rows for the year, each with 21 inputs (\code{ess/features.py}, \code{hour\_features};
+Table~\ref{tab:finputs}). Its output $\hat y^{\fo}_{i,h}$ becomes a price by \eqref{eq:back},
+$\lamh^{\fo}_{i,h}=m_i+\sigma_i\,\hat y^{\fo}_{i,h}$. It is a scikit-learn
+\code{RandomForestRegressor} of 200 regression trees; Figure~\ref{fig:forest} draws it.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.6\linewidth]{forest_diagram}
+\caption{The random forest. Each tree (four of the 200 are drawn) asks a sequence of yes/no
+questions about the 21 inputs of one hour, such as ``is today's net-load forecast for this hour
+above a threshold?''; the inputs of the hour follow one path (filled circles and heavy lines)
+from the root at the top to a leaf, whose value is the mean of the training rows that ended in
+it. The forecast is the plain average of the 200 leaf values reached.}
+\label{fig:forest}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{rllrrrr}
+\toprule
+\# & input & formula & importance & splits & roots & shuffled error\\
+\midrule
+0 & hour of day & $h-1$ (0 to 23) & 0.0018 & 2.0\% & 0 & 5.545\\
+1 & constant zero & 0 & 0.0000 & 0.0\% & 0 & 5.538\\
+2 & weekday & code $-\,1$ (0 to 6) & 0.0017 & 2.3\% & 0 & 5.541\\
+3 & net-load forecast at $h$ & $\tilde f_{i,h}$ & 0.2914 & 6.2\% & 97 & 10.412\\
+4 & net-load forecast at $h-1$ & $\tilde f_{i,h-1}$ & 0.0151 & 3.6\% & 3 & 5.512\\
+5 & net-load forecast at $h+1$ & $\tilde f_{i,h+1}$ & 0.0729 & 4.7\% & 2 & 5.540\\
+6 & change from yesterday's forecast & $\tilde f_{i,h}-\tilde F_{i,h,1}$ & 0.0286 & 7.4\% & 0 & 6.070\\
+7 & gap to the week's mean forecast & $\tilde f_{i,h}-\bar F_{i,h}$ & 0.0116 & 4.9\% & 0 & 5.654\\
+8 & yesterday's forecast error & $(L_{i,h,1}-F_{i,h,1})/\nu_i$ & 0.0041 & 4.6\% & 1 & 5.545\\
+9 & price of hour $h$ yesterday & $\tilde\Lambda_{i,h,1}$ & 0.3304 & 8.3\% & 59 & 8.697\\
+10 & price of hour $h$ two days ago & $\tilde\Lambda_{i,h,2}$ & 0.0603 & 5.9\% & 15 & 5.565\\
+11 & price of hour $h$ a week ago & $\tilde\Lambda_{i,h,7}$ & 0.0083 & 5.1\% & 2 & 5.558\\
+12 & 7-day mean of hour $h$ & $\bar y_{i,h}$ & 0.0726 & 6.2\% & 21 & 6.491\\
+13 & today's mean net load & $\operatorname{mean}_h\tilde f_{i,h}$ & 0.0063 & 4.0\% & 0 & 5.559\\
+14 & today's lowest net load & $\min_h\tilde f_{i,h}$ & 0.0152 & 4.8\% & 0 & 5.642\\
+15 & today's highest net load & $\max_h\tilde f_{i,h}$ & 0.0130 & 4.5\% & 0 & 5.664\\
+16 & mean change from yesterday's forecast & $\operatorname{mean}_h(\tilde f_{i,h}-\tilde F_{i,h,1})$ & 0.0163 & 5.2\% & 0 & 5.660\\
+17 & yesterday's mean price & $\operatorname{mean}_h\tilde\Lambda_{i,h,1}$ & 0.0159 & 4.7\% & 0 & 5.594\\
+18 & yesterday's lowest price & $\min_h\tilde\Lambda_{i,h,1}$ & 0.0105 & 4.8\% & 0 & 5.656\\
+19 & yesterday's highest price & $\max_h\tilde\Lambda_{i,h,1}$ & 0.0163 & 4.9\% & 0 & 5.588\\
+20 & the week's price scale & $\sigma_i$ (\$/MWh) & 0.0077 & 6.0\% & 0 & 5.588\\
+\midrule
+& 4 prices of the hour (9--12) & & 0.4717 & 25.5\% & 97 & 13.123\\
+& 6 net-load inputs of the hour (3--8) & & 0.4236 & 31.4\% & 103 & 12.719\\
+& 8 day summaries (13--20) & & 0.1012 & 38.8\% & 0 & 6.287\\
+& hour and weekday (0, 2) & & 0.0035 & 4.3\% & 0 & 5.548\\
+\bottomrule
+\end{tabular}
+\caption{The 21 inputs of the forest (\code{ess/features.py}, \code{hour\_features}); notation of
+Section~\ref{sec:norm}, $h\pm1$ cyclic within the day. ``importance'': for each tree, the share
+of that tree's total squared-error reduction \eqref{eq:gain} contributed by its splits on the
+input, averaged over the 200 trees of the shipped forest (in sample; sums to 1). ``splits'': share of the 178,257 splits that use it. ``roots'': number of the 200
+trees whose first split uses it. ``shuffled error'': walk-forward price error in \$/MWh when that
+input is shuffled among the validation rows, each fold's forest fitted as deployed (mean of 10
+shuffles; unshuffled 5.538). Inputs 13--20 are the same for the 24 hours of a day.}
+\label{tab:finputs}
+\end{table}
+
+\emph{What the importances show.} Two inputs drive the forest: yesterday's price of the hour
+(importance 0.33; shuffling it raises the price error from 5.54 to 8.70) and today's net-load
+forecast of the hour (0.29; to 10.41). They are also the first split of 59 and 97 of the 200 trees.
+Next come the hour's 7-day mean (to 6.49) and the change from yesterday's forecast (to 6.07).
+Hour and weekday are almost unused (0.0018 and 0.0017; shuffling them moves the error by less than
+0.01): the hour is already carried by the lagged prices of that hour. Every other input moves
+the error by at most about 0.3~\$/MWh. Shuffling the forecast at $h-1$ even lowers the error a
+little (5.512), a small cost far inside seed noise. Two cautions: these are price-error measures,
+not revenue; and correlated inputs share importance (the forecasts at $h$ and $h\pm1$; yesterday's
+price and the 7-day mean), so a low value does not prove an input useless.
+
+\subsection{How one regression tree is grown}\label{sec:tree}
+A \emph{regression tree} splits the rows step by step into groups with similar targets and
+predicts, for a new row, the mean target of its group.
+
+\emph{The sample.} Each tree is grown on a bootstrap sample: $8{,}784$ row indices drawn with
+replacement from the $8{,}784$ training rows. A row drawn $c_r$ times counts $c_r$ times; a row not
+drawn is not used by that tree.
+
+\emph{The split rule.} At a node holding the rows $R$, draw $K=10$ of the 21 inputs at random
+(Section~\ref{sec:whyforest}). For each drawn input $j$ and each threshold $t$ halfway between two
+consecutive distinct values of input $j$ in the node, the split sends the rows with $x_{rj}\le t$
+($x_{rj}$: input $j$ of row $r$) to the left child $R_L$ and the others to the right child $R_R$.
+With $y_r$ the target of row $r$, the tree takes the pair $(j,t)$ with the smallest squared
+error after the split,
+\begin{equation}
+\min_{j,\,t}\ \Bigl[\mathrm{SSE}(R_L)+\mathrm{SSE}(R_R)\Bigr],\qquad
+\mathrm{SSE}(Q)=\sum_{r\in Q}c_r\,(y_r-\bar y_Q)^2,\quad
+\bar y_Q=\frac{\sum_{r\in Q}c_ry_r}{\sum_{r\in Q}c_r}
+\label{eq:split}
+\end{equation}
+for any set $Q$ of rows, among the splits that leave at least 5 distinct rows on each side. Equivalently it maximises the
+decrease of squared error. With $n_L$, $n_R$ the bootstrap counts of the two sides and $n=n_L+n_R$,
+\begin{equation}
+\mathrm{SSE}(R)-\mathrm{SSE}(R_L)-\mathrm{SSE}(R_R)=\frac{n_Ln_R}{n}\,\bigl(\bar y_{R_L}-\bar y_{R_R}\bigr)^2 .
+\label{eq:gain}
+\end{equation}
+(Proof: $\mathrm{SSE}(R)=\mathrm{SSE}(R_L)+\mathrm{SSE}(R_R)+n_L(\bar y_{R_L}-\bar y_R)^2+n_R(\bar y_{R_R}-\bar y_R)^2$,
+and with $\bar y_R=(n_L\bar y_{R_L}+n_R\bar y_{R_R})/n$ the last two terms add up to the right-hand
+side of \eqref{eq:gain}.) A good split separates rows whose means differ a lot and puts many rows
+on both sides. The \emph{importance} of an input in Table~\ref{tab:finputs} is built from these
+gains as scikit-learn computes it: in each tree, the gains \eqref{eq:gain} of the splits on that
+input are summed and divided by the tree's total gain; the forest's importance is the mean of
+these shares over the 200 trees.
+
+\emph{The stopping rule.} A node is not split further, and becomes a \emph{leaf}, when it holds fewer
+than $2\times5=10$ distinct rows, when all its targets are equal, or when no split leaves at least 5
+distinct rows on each side (\code{min\_samples\_leaf} $=5$ counts distinct rows, not bootstrap
+draws). There is no depth limit.
+
+\emph{The leaf value.} A leaf holding the rows $Q$ predicts their count-weighted mean $\bar y_Q$,
+the constant
+that minimises the squared error in the leaf. A new row is dropped down the tree, answering one
+question per node, and receives the value of the leaf it reaches. A tree is therefore a piecewise
+constant function of the inputs, and every prediction is an average of training targets.
+
+\emph{The shipped trees.} 19 to 28 levels deep (median 23), 873 to 913 leaves each (mean 892),
+5 to 9 distinct rows per leaf (mean 6.2; 42.8\% of the leaves have exactly 5). They are unbalanced:
+over all leaves the depth runs from 1 to 28 with median 13, where a balanced tree with 893 leaves
+would be 9.8 deep; one tree has a leaf right under the root (yesterday's price above
+$14.42\,\sigma_i$: 6 rows, value 30.74). The forest holds 178,257 splits (each an input and a
+threshold) and 178,457 leaf values.
+
+\subsection{Why a forest of trees}\label{sec:whyforest}
+One deep tree fits its sample closely and changes a lot when the sample changes. A forest averages
+many trees that are made different on purpose, which keeps the close fit and averages away much of
+the variation. Three ingredients (\code{RandomForestRegressor} with \code{bootstrap=True},
+\code{max\_features=0.5}, \code{n\_estimators=200}):
+\begin{itemize}
+\item \emph{Bootstrap samples.} Each tree sees its own sample of the rows. The share of distinct rows
+in a sample of $n$ draws with replacement from $n$ rows is $1-(1-1/n)^n\approx1-1/e=63.2\%$ (measured:
+62.2 to 64.2\% per tree).
+\item \emph{A random subset of inputs at each split.} scikit-learn tries
+$K=\max\bigl(1,\lfloor0.5\times21\rfloor\bigr)=10$ inputs at each node, drawn without replacement.
+Without it the two strongest inputs, yesterday's price and the net-load forecast, would be at the
+top of nearly every tree, and the trees would be alike. A detail: an input that is constant
+in a node uses up a draw when it is drawn and offers no split. The constant zero input
+(Section~\ref{sec:forest-groups}) is constant everywhere and is among the 10 drawn with
+probability $10/21=47.6\%$; at a node where it is the only constant input, the node therefore
+compares 9.52 informative inputs on average instead of 10, and fewer where other inputs are
+constant too (deep nodes whose rows share one day or one hour, where the day summaries, the
+weekday or the hour are constant). It is never used for a split.
+\item \emph{The average.} The forest's prediction is the plain mean of the 200 trees,
+$\hat y^{\fo}=\frac1B\sum_{b=1}^{B}T_b(x)$, $B=200$ (checked: largest difference 0.0).
+\end{itemize}
+
+\emph{Why averaging helps: the variance formula.} Let $T_1,\dots,T_B$ be the predictions of $B$ trees
+at one input, each with variance $\tau^2$, and any two with correlation $\rho_{\mathrm v}$, over the draw
+of the training data and the trees' own randomness (the trees are grown the same way, so every
+tree has the same variance and every pair the same correlation). Then
+\begin{equation}
+\operatorname{Var}\Bigl(\frac1B\sum_{b}T_b\Bigr)=\frac1{B^2}\Bigl[\sum_b\operatorname{Var}T_b+\sum_{b\ne b'}\operatorname{Cov}(T_b,T_{b'})\Bigr]
+=\frac{B\tau^2+B(B-1)\rho_{\mathrm v}\tau^2}{B^2}
+=\rho_{\mathrm v}\tau^2+\frac{(1-\rho_{\mathrm v})\,\tau^2}{B}.
+\label{eq:var}
+\end{equation}
+This is the formula usually written $\rho\sigma^2+(1-\rho)\sigma^2/B$ (here $\tau^2$ and $\rho_{\mathrm v}$, as
+$\sigma_i$ and $\rho$ already have other meanings). The first term is the part all trees share; no
+number of trees removes it. The second is the part particular to each tree, divided by the number
+of trees. Bootstrap samples and random inputs lower $\rho_{\mathrm v}$ and so the floor; more trees shrink
+the second term. It was measured in two ways.
+
+\emph{(a) Error form, exact for the expected error of $B$ trees drawn at random.} Let $e_b$ be tree
+$b$'s error at an hour, $E_1$ the mean of $e_b^2$ over trees and hours (the squared error of one
+tree), and $C$ the mean of $e_be_{b'}$ over pairs of different trees and hours. Expanding the square
+of the averaged error, the mean squared error of the average of $B$ trees drawn at random without
+replacement from the 200 has expected value
+$C+(E_1-C)/B=\rho_{\mathrm e}E_1+(1-\rho_{\mathrm e})E_1/B$ with $\rho_{\mathrm e}=C/E_1$, the
+correlation of the errors of two trees. On walk-forward
+$E_1=321.8$, $C=212.4$ and $\rho_{\mathrm e}=0.660$ (in $(\$/\mathrm{MWh})^2$); on backward 475.0,
+341.4 and 0.719.
+\begin{center}
+\small
+\begin{tabular}{lrrrrrrrr}
+\toprule
+trees $B$ & 1 & 5 & 10 & 25 & 50 & 100 & 200 & $\infty$\\
+\midrule
+squared error, random $B$ of 200 & 327.2 & 234.0 & 223.6 & 216.6 & 214.9 & 213.5 & 212.9 & --\\
+$\rho_{\mathrm e}E_1+(1-\rho_{\mathrm e})E_1/B$ & 321.8 & 234.3 & 223.3 & 216.8 & 214.6 & 213.5 & 212.9 & 212.4\\
+price error, first $B$ trees & 8.14 & 6.64 & 6.00 & 5.79 & 5.67 & 5.57 & 5.54 & --\\
+\bottomrule
+\end{tabular}
+\end{center}
+(Walk-forward, out of fold, \$/MWh. The first row is the mean over 300 random subsets of the
+seed-0 forest, an estimate of the expected value that the second row gives exactly, hence 327.2
+against 321.8 at $B=1$; at $B=200$ there is only one subset. The match of the two rows is
+algebra, not a test.) Two thirds to almost three quarters of one tree's squared error is common
+to all trees: price moves the inputs do not explain, and
+spikes. That is the error of an infinitely large forest. The rest is divided by $B$: at $B=200$ what
+is left of it is $109.4/200=0.55~(\$/\mathrm{MWh})^2$, 0.26\% of the forest's 212.9, and infinitely
+many trees would lower the root mean squared error only from 14.59 to 14.57~\$/MWh.
+
+\emph{(b) Variance form, over the draw of the training data.} For each walk-forward fold, 20 training
+sets were drawn from the fold's training days (whole days, with replacement), the deployed forest
+was fitted on each, and every tree predicted the validation rows (normalised units).
+\begin{center}
+\small
+\begin{tabular}{lrrrrrrrr}
+\toprule
+trees $B$ & 1 & 5 & 10 & 25 & 50 & 100 & 200 & $\infty$\\
+\midrule
+variance, measured & 0.471 & 0.134 & 0.090 & 0.063 & 0.053 & 0.049 & 0.0475 & --\\
+$\rho_{\mathrm v}\tau^2+(1-\rho_{\mathrm v})\tau^2/B$ & 0.494 & 0.135 & 0.090 & 0.063 & 0.054 & 0.050 & 0.0475 & 0.0453\\
+\bottomrule
+\end{tabular}
+\end{center}
+Here $\tau^2=0.4936$ and $\rho_{\mathrm v}=0.0918$ (backward: 0.568 and 0.115). $\rho_{\mathrm v}\tau^2$
+is estimated as the variance of the 200-tree forests between training sets minus $1/200$ of the
+variance between the trees of one training set, so the $B=200$ column agrees by construction. Averaging 200 trees cuts the
+variance of a prediction by a factor of about 10, to within 5\% of the floor $\rho_{\mathrm v}\tau^2$; and the
+variance left is under 5\% of the forest's out-of-fold squared error (1.063 in these units), the
+rest being noise and bias that averaging cannot touch. (Resampling days stands in for drawing a new
+year, so these are approximations.)
+
+\emph{Why the two correlations differ} ($\rho_{\mathrm e}$ 0.66 and 0.72 against $\rho_{\mathrm v}$
+0.09 and 0.12, walk-forward and backward): the error form counts the
+noise and bias that every tree shares, the variance form only the dependence that comes from the
+training sample. Either way, one tree has a price error of 7.92~\$/MWh (7.17 to 9.57 over the trees)
+and the forest 5.54 on walk-forward (backward 9.59 and 7.30); within a day, one tree's forecast
+has a correlation of 0.909 with the true price, the forest's 0.967 and the 7-day mean's 0.950.
+
+\subsection{Every setting, with its reason and its evidence}\label{sec:forest-settings}
+The settings (\code{config.json}, key \code{forest}, and \code{seed}; everything else is the
+scikit-learn default):
+\begin{center}
+\small
+\begin{tabular}{lll}
+\toprule
+\code{n\_estimators} & 200 & trees\\
+\code{min\_samples\_leaf} & 5 & distinct rows on each side of every split\\
+\code{max\_features} & 0.5 & $\lfloor0.5\times21\rfloor=10$ inputs tried at each split\\
+\code{max\_depth} & none & grown until the leaf rule stops it\\
+\code{bootstrap} & true & each tree on its own sample with replacement\\
+\code{criterion} & squared error & split rule \eqref{eq:split}\\
+\code{random\_state} & 0 & the seed\\
+\code{n\_jobs} & all cores to fit, one to predict & \\
+\bottomrule
+\end{tabular}
+\end{center}
+The repository history shows these three numbers added once, as 200 / 5 / 0.5, and never changed;
+no tuning run is recorded (the history has been shortened, so one cannot be ruled out). They are
+common choices that were tested afterwards against their neighbours (Table~\ref{tab:fset}).
+
+Because the forest has weight 0.3, its settings move the blend little: a changed setting moves the
+blend forecast by 0.1 to 0.5~\$/MWh on walk-forward, against 0.19 for another forest seed. Single
+fits are also biased: with the deployed nets, forest seed 0 gives the highest blend total of five
+seeds on walk-forward (86,970 / 78,512 against a five-seed mean of 86,877 / 78,448). Every forest
+setting was therefore fitted with five seeds (0 to 4) and judged on the five-seed means.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrrcc}
+\toprule
+& \multicolumn{2}{c}{blend, fwd} & \multicolumn{2}{c}{blend, bwd$'$} & alone & price error\\
+forest setting & lossless & lossy & lossless & lossy & $z$, fwd & fwd / bwd\\
+\midrule
+deployed (reference) & 86,877 & 78,448 & 96,503 & 88,237 & & 5.599 / 7.320\\
+\midrule
+25 trees & \pe{86,830}{22} & \pe{78,385}{26} & \pe{96,518}{28} & \pe{88,216}{30} & $-5.2$ / $-3.2$ & 5.747 / 7.391\\
+50 trees & \pe{86,843}{17} & \pe{78,434}{22} & \pe{96,538}{23} & \pe{88,232}{20} & $-3.5$ / $-1.6$ & 5.672 / 7.337\\
+100 trees & \pe{86,852}{17} & \pe{78,412}{23} & \pe{96,531}{17} & \pe{88,220}{15} & $-1.3$ / $-1.1$ & 5.630 / 7.325\\
+500 trees & \pe{86,849}{18} & \pe{78,428}{16} & \pe{96,522}{17} & \pe{88,219}{12} & $-0.9$ / $-1.1$ & 5.586 / 7.329\\
+1 row per leaf & \pe{86,860}{24} & \pe{78,428}{22} & \pe{96,548}{25} & \pe{88,238}{25} & $-1.3$ / $+0.1$ & 5.663 / 7.348\\
+2 rows per leaf & \pe{86,861}{21} & \pe{78,430}{21} & \pe{96,520}{13} & \pe{88,205}{18} & $-0.6$ / $+1.0$ & 5.616 / 7.326\\
+10 rows per leaf & \pe{86,846}{29} & \pe{78,444}{28} & \pe{96,516}{16} & \pe{88,232}{22} & $-1.2$ / $-1.2$ & 5.629 / 7.386\\
+20 rows per leaf & \pe{86,840}{31} & \pe{78,400}{33} & \pe{96,539}{34} & \pe{88,231}{27} & $-1.3$ / $-1.5$ & 5.667 / 7.607\\
+share 0.33 (6 inputs) & \pe{86,844}{24} & \pe{78,426}{26} & \pe{96,556}{29} & \pe{88,259}{26} & $-0.1$ / $-0.5$ & 5.589 / 7.429\\
+share 1.0 (all 21) & \pe{86,839}{44} & \pe{78,364}{45} & \pe{96,525}{30} & \pe{88,261}{35} & $-3.6$ / $-3.3$ & 5.868 / 7.483\\
+depth limit 6 & \pe{86,842}{27} & \pe{78,369}{33} & \pe{96,504}{31} & \pe{88,192}{41} & $-1.8$ / $-3.1$ & 5.864 / 7.791\\
+depth limit 10 & \pe{86,897}{25} & \pe{78,472}{18} & \pe{96,498}{14} & \pe{88,233}{17} & $-1.1$ / $-2.8$ & 5.623 / 7.391\\
+no bootstrap & \pe{86,807}{37} & \pe{78,393}{36} & \pe{96,549}{39} & \pe{88,221}{34} & $-2.3$ / $-2.4$ & 5.670 / 7.450\\
+absolute-error criterion & \pe{86,828}{31} & \pe{78,409}{25} & \pe{96,568}{47} & \pe{88,242}{36} & $-2.0$ / $-2.1$ & 5.514 / 7.453\\
+extra trees & \pe{86,821}{32} & \pe{78,439}{32} & \pe{96,591}{45} & \pe{88,251}{42} & $+1.8$ / $+1.7$ & 5.668 / 7.600\\
+\bottomrule
+\end{tabular}
+\caption{Settings of the forest, each changed alone and fitted with forest seeds 0 to 4; the nets are
+the deployed ones. Blend columns: mean of the five blend totals ($0.7\times$net pair$+0.3\times$forest),
+$\pm$ against the five-seed mean of the deployed setting (the standard error of the gap between the
+two seed-averaged daily revenues). ``forest alone $z$'': the forest used alone as the forecast, same
+comparison, lossless / lossy. Price error: \$/MWh, five-seed mean. Extra trees: scikit-learn's
+\code{ExtraTreesRegressor} (random thresholds, no bootstrap) with the same three settings.}
+\label{tab:fset}
+\end{table}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\begin{tabular}{lrrrrrr}
+\toprule
+setting & fit (s) & leaves per tree & depth & rows per leaf & file (MiB) & forecast (ms)\\
+\midrule
+deployed & 1.87 & 893 & 23 & 6.2 & 8.89 & 5.3\\
+25 trees & 0.26 & 893 & 23 & 6.2 & 1.11 & 0.7\\
+50 trees & 0.48 & 892 & 23 & 6.2 & 2.22 & 1.2\\
+100 trees & 0.93 & 892 & 23 & 6.2 & 4.44 & 2.7\\
+500 trees & 4.68 & 892 & 23 & 6.2 & 22.21 & 16.7\\
+1 row per leaf & 2.36 & 5,548 & 32 & 1.0 & 43.63 & 6.8\\
+2 rows per leaf & 2.15 & 2,417 & 28 & 2.3 & 22.97 & 6.3\\
+10 rows per leaf & 1.72 & 434 & 19 & 12.8 & 4.48 & 5.6\\
+20 rows per leaf & 1.58 & 215 & 16 & 25.9 & 2.25 & 4.9\\
+share 0.33 & 1.18 & 892 & 23 & 6.2 & 8.89 & 5.3\\
+share 1.0 & 3.72 & 892 & 23 & 6.2 & 8.87 & 5.1\\
+depth limit 6 & 1.05 & 53 & 6 & 105.4 & 0.55 & 4.5\\
+depth limit 10 & 1.52 & 308 & 10 & 18.1 & 3.23 & 5.3\\
+no bootstrap & 3.00 & 1,409 & 24 & 6.2 & 13.17 & 6.2\\
+extra trees & 0.54 & 1,311 & 26 & 6.7 & 13.18 & 5.9\\
+absolute-error criterion & 7.63 & 896 & 22 & 6.2 & 8.77 & 5.5\\
+\bottomrule
+\end{tabular}
+\caption{Cost of each setting: one fit on all 366 days (seed 0, 3 threads, a loaded machine), median
+leaves and depth per tree, mean distinct rows per leaf, file size (joblib, compressed), and the time
+to forecast one day (24 rows, one thread, forest only).}
+\label{tab:fcost}
+\end{table}
+
+\begin{itemize}
+\item \emph{200 trees.} Reason: the part of the error that more trees can remove is nearly gone at
+200 (0.26\% of the squared error, Section~\ref{sec:whyforest}), and the forest's own price error
+flattens (5.747, 5.672, 5.630, 5.599, 5.586 for 25, 50, 100, 200, 500 trees). Evidence: in the blend
+25 trees is 2.1 / 2.4 standard errors lower on walk-forward and level on backward (one split only);
+50, 100 and 500 are not separated. The forest alone needs more trees than the blend: 25 trees are
+clearly worse alone ($-5.2$ / $-3.2$), 50 trees in three of four cells. Cost grows linearly
+(Table~\ref{tab:fcost}): 500 trees would take a 22~MiB file and 17~ms per forecast. 200 is one of
+several values that work equally well, kept because beyond about 100 the error barely moves and
+the file stays under 10~MiB.
+\item \emph{5 rows per leaf.} Reason: every leaf averages at least five hours, which smooths
+single-hour spikes (the largest leaf value is $36.2$ in normalised units, against a largest target
+of $45.4$) and keeps the trees moderate (893 leaves against 5,548 with one row per leaf, an
+8.9~MiB file against 43.6). Evidence: in the blend no leaf size from 1 to 20 is separated (none
+beyond 1.8 standard errors); 20 rows per leaf raises the forest's price error on backward (7.607
+against 7.320, $z=+3.4$). One of several values that work equally well.
+\item \emph{Half the inputs per split (10 of 21).} Reason: decorrelate the trees (above). Evidence:
+with all 21 (plain bagging, no input sampling) the forest alone is worse on walk-forward
+(\pe{85,197}{244} / \pe{76,888}{244} against 86,066 / 77,690, five-seed means) and its price error is
+higher on both splits (5.868 against 5.599, $z=+3.1$; 7.483 against 7.320, $z=+2.2$); in the blend
+it is not separated ($-0.9$ / $-1.9$ on walk-forward, $+0.7$ / $+0.7$ on backward). A third of the
+inputs (6) is not separated either way. The integer is $\lfloor0.5\times21\rfloor=10$; for 0.33 it is
+$\lfloor6.93\rfloor=6$.
+\item \emph{No depth limit.} Reason: depth is already limited by the leaf rule (19 to 28 levels), and
+a fixed depth would cut some branches before their rows are similar. Evidence: depth 6 raises the
+forest's price error by more than five standard errors on both splits (5.864, 7.791) and makes the
+forest alone worse for the lossy battery on both; in the blend it is 2.4 below for the lossy battery
+on walk-forward and within 1.3 in the other three cells. Depth 10 is not separated. Not separated
+in the blend.
+\item \emph{Bootstrap on.} Reason: the bootstrap is one of the two sources of difference between
+trees. Evidence: without it the forest's price error is higher on both splits (5.670, $z=+2.2$;
+7.450, $z=+2.6$); in the blend $-1.9$ / $-1.5$ and $+1.2$ / $-0.5$, not separated.
+\item \emph{Squared-error criterion.} Reason: a leaf mean under squared error estimates the
+conditional mean of the price given the inputs, which is what a fixed plan's expected revenue
+depends on: for a plan $p$ fixed before prices are known,
+$\mathbb E[\lam\T p\mid x]=\mathbb E[\lam\mid x]\T p$ (Note~4). The absolute error estimates the
+median instead. Evidence: not separated in the blend; about four times slower to fit.
+\item \emph{A random forest rather than extra trees.} Extra trees (random thresholds, no bootstrap)
+earn more alone on backward ($z=+3.0$ / $+3.1$) with a higher price error, but in the blend they are
+below on walk-forward and above on backward ($-1.7$ / $-0.3$; $+2.0$ / $+0.3$). Not separated.
+\item \emph{Seed 0.} Just a seed. The other four give blend totals of \pe{86,917}{52}, \pe{86,794}{80},
+\pe{86,820}{81}, \pe{86,883}{68} (lossless) and \pe{78,462}{53}, \pe{78,396}{72}, \pe{78,397}{79},
+\pe{78,476}{67} (lossy) against seed 0's 86,970 / 78,512 on walk-forward; on backward seed 0 is the
+lowest of the five for the lossless battery (98,082 against 98,114 to 98,163).
+\end{itemize}
+
+\subsection{The 21 inputs: why each group is there}\label{sec:forest-groups}
+\begin{itemize}
+\item \emph{Net-load forecast of the hour and its neighbours, and its changes (inputs 3--8).} Net load
+is what sets the price; the neighbours and the changes tell the forest about the ramp and about
+how today differs from yesterday and from the week. Removed, the forest alone is worse
+(walk-forward $z=-3.0$ / $-3.9$) and its price error rises (5.947 against 5.599); in the blend not
+separated (\pe{86,842}{55} / \pe{78,367}{71} on walk-forward, \pe{96,586}{47} / \pe{88,170}{49} on
+backward without 5 August; opposite signs).
+\item \emph{Prices of the hour yesterday, two days and a week ago, and its 7-day mean (9--12).} Their
+removal is the largest price-error change of all (6.902 against 5.599 on walk-forward, 8.738 against
+7.320 on backward), and the forest alone falls ($z=-2.6$ / $-2.8$), but the blend does not move
+(\pe{86,880}{60} / \pe{78,456}{59}; \pe{96,521}{55} / \pe{88,208}{64}): the nets already carry the
+seven lagged prices.
+\item \emph{Eight day summaries (13--20).} Today's mean, lowest and highest net load, the day's mean
+change from yesterday's forecast, yesterday's mean, lowest and highest price, and $\sigma_i$ (the
+only input in physical units, which lets the trees treat volatile weeks apart). They place each
+hour in its day. This is the one group whose removal the blend registers: \pe{86,750}{53} /
+\pe{78,312}{52} on walk-forward and \pe{96,451}{29} / \pe{88,134}{44} on backward without 5 August,
+lower in all four cells (2.4, 2.6, 1.8, 2.3 standard errors), with all five seeds below the five
+deployed seeds in three of the four cells. Their importance is only 0.10 and the forest's price
+error is not worse without them (5.452 against 5.599): they matter for the schedule, not for the
+average price error. Separated on walk-forward and nearly so on backward.
+\item \emph{Hour and weekday (0, 2).} Almost unused (importance 0.0035 together) because the lagged
+prices of the same hour carry the hour; removed, not separated (\pe{86,825}{27} / \pe{78,412}{25};
+\pe{96,514}{13} / \pe{88,219}{19}). They are kept as cheap context.
+\item \emph{The constant zero column (1).} A placeholder column, added with the comment ``horizon
+(0 = today)''; it has always been zero. It is never used for a split
+(0 of 178,257) and has importance 0, but it uses up one of the 10 draws when it is drawn
+(Section~\ref{sec:whyforest}). Removing it is indistinguishable from changing the seed: the two
+forests differ by 0.63~\$/MWh mean absolute, two seeds of the same setting by 0.64; in the blend
+\pe{86,866}{18} / \pe{78,429}{17} and \pe{96,522}{18} / \pe{88,215}{17}, not separated. It is kept
+because removing it changes nothing measurable and would change the shipped forest.
+\end{itemize}
+All of these were tested as groups (five seeds each, walk-forward and backward), against the
+five-seed mean of the deployed forest (86,877 / 78,448; 96,503 / 88,237).
+
+\subsection{What the forest cannot do}\label{sec:forestlimits}
+\begin{itemize}
+\item \emph{It cannot forecast outside the targets it has seen.} Every prediction is an average of
+training targets, in normalised units. Out of fold its forecasts span $-4.13$ to $16.25$ while the
+true normalised prices span $-5.50$ to $45.43$; 27 of the 6,600 walk-forward targets lie outside the
+range their fold had seen. Because each leaf averages at least five rows, even the largest spike
+of the training year is not reproduced in sample (largest prediction 24.1 against 45.4). In
+dollars the bound moves with $m_i$ and $\sigma_i$, so the forecast can go below the lowest price of
+the year ($-76.0$ against $-67.1$~\$/MWh).
+\item \emph{It is piecewise constant.} It cannot extrapolate a trend: a net load beyond any seen
+lands in an edge leaf.
+\item \emph{It is not trained for the schedule.} Alone it earns no more than the 7-day mean
+(\pe{85,928}{329} / \pe{77,583}{334} against 86,120 / 77,624), although its price error is the
+smallest of all (5.54). It gets the level and the size of the swing right but puts more pairs of
+hours in the wrong order than the 7-day mean: the order part of its squared error is 13.3, against
+6.8 for the 7-day mean and 3.7 for the net pair (Note~4), and order is what the schedule pays for.
+\item \emph{It sees each hour almost alone}, with the day only through the eight summaries.
+\item \emph{Its in-sample fit is optimistic}: 2.35~\$/MWh on its own training days, 3.70 out of bag
+(each row predicted by the trees that did not draw it), 5.54 on walk-forward and 7.30 on backward.
+Out of bag is optimistic here because the other 23 hours of the same day, which share the eight
+day-level inputs, stay in the bag; that is why validation holds out whole months.
+\end{itemize}
+
+%======================================================================
+\section{Combining the two: the 0.7 / 0.3 blend}\label{sec:blend}
+
+\subsection{The blend, and what happens at run time}\label{sec:runtime}
+The deployed forecast \eqref{eq:blend} gives weight $w=0.7$ to the net pair and $1-w=0.3$ to the
+forest; written with the three trained models,
+\begin{equation}
+\lamh_i=0.35\,\lamh^{\net,\,\mathrm{lossless}}_i+0.35\,\lamh^{\net,\,\mathrm{lossy}}_i+0.30\,\lamh^{\fo}_i .
+\label{eq:three}
+\end{equation}
+The weights are \code{"blend": \{"mlp": 0.7, "forest": 0.3\}} in \code{config.json}.
+\code{validate.py} (\code{blend}) divides by their sum, which is exactly 1.0 in floating point, and
+\code{ess/runtime.py} (\code{forecast}) uses \code{numpy.average} with the same weights; on 40 days
+the run-time forecast equals \eqref{eq:blend} with a largest difference of 0.0. The same forecast
+serves both batteries. At run time each call does, in order:
+\begin{enumerate}
+\item \emph{Fill missing inputs} (\code{\_fill}). A value that is NaN or infinite is set to the mean of
+the same hour over the other days of that input (for today's net-load forecast, over the past
+week's forecasts of that hour); an hour missing on every day takes the mean of the whole input. A
+warning is printed.
+\item \emph{Run the refit step that is due}, if any (Section~\ref{sec:refit}).
+\item \emph{Forecast} (\code{forecast}). The two model files in \code{artifacts/}, \code{mlp.npz}
+and \code{forest.joblib}, are loaded separately. A method is left out if it cannot be
+loaded, if its prediction raises an error, or if any of its 24 prices is not finite; the weights are
+rescaled over the methods left, so with one method missing the forecast is the other alone. With
+neither, the forecast is the 7-day mean in dollars, which needs only the past week's prices.
+\item \emph{Schedule} (\code{schedule}). The LP (with the mixed-integer step for the lossy battery when
+the LP charges and discharges in the same hour, Note~3), then the hour-by-hour repair and a
+feasibility check at zero tolerance; if anything raises or the check fails, the zero schedule,
+which is always feasible.
+\end{enumerate}
+
+\subsection{How the weight was chosen}\label{sec:weight}
+The weight $w$ was searched over the grid $0,0.1,\dots,1$ on the walk-forward days by the
+closed-loop revenue of the two batteries, with the shipped seeds. $w=0.7$, forest weight 0.3, has
+the largest total for both batteries (Figure~\ref{fig:weight}, Table~\ref{tab:sweep}). Every other
+value of the grid is below it, by 1.0 to 4.0 standard errors (lossless) and 0.8 to 3.7 (lossy).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{blend_weight}
+\caption{Walk-forward revenue (thousand dollars, 275 days) of the forecast
+$w\,\lamh^{\net}+(1-w)\,\lamh^{\fo}$ against the forest's weight $1-w$, from the net pair alone
+(left end) to the forest alone (right end); (a) lossless, (b) lossy, same vertical scale. The thin
+vertical line marks the deployed weight 0.3, the largest total for both batteries (86,970 and
+78,512). The weight was chosen on these same days with the shipped seeds, so its lead here is
+optimistic (Section~\ref{sec:caveat}).}
+\label{fig:weight}
+\end{figure}
+
+\begin{table}[htbp]
+\centering
+\small
+\begin{tabular}{llrrr}
+\toprule
+forest weight $1-w$ & net weight $w$ & lossless & lossy & price error\\
+\midrule
+0 (net pair alone) & 1 & \pe{86,891}{63} & \pe{78,431}{67} & 13.71\\
+0.1 & 0.9 & \pe{86,902}{57} & \pe{78,375}{55} & 12.64\\
+0.2 & 0.8 & \pe{86,922}{49} & \pe{78,464}{43} & 11.58\\
+0.3 (deployed; reference) & 0.7 & 86,970 & 78,512 & 10.55\\
+0.4 & 0.6 & \pe{86,859}{54} & \pe{78,413}{51} & 9.56\\
+0.5 & 0.5 & \pe{86,845}{63} & \pe{78,464}{62} & 8.61\\
+0.6 & 0.4 & \pe{86,785}{83} & \pe{78,396}{79} & 7.72\\
+0.7 & 0.3 & \pe{86,696}{100} & \pe{78,291}{93} & 6.91\\
+0.8 & 0.2 & \pe{86,545}{107} & \pe{78,200}{101} & 6.23\\
+0.9 & 0.1 & \pe{86,441}{132} & \pe{78,100}{112} & 5.74\\
+1 (forest alone) & 0 & \pe{85,928}{306} & \pe{77,583}{306} & 5.54\\
+\bottomrule
+\end{tabular}
+\caption{The weight sweep on walk-forward with the shipped seeds; totals in dollars, $\pm$ against
+the deployed weight; price error of the blended forecast in \$/MWh.}
+\label{tab:sweep}
+\end{table}
+
+\subsection{Why an average of two forecasts can beat both}\label{sec:avg}
+\emph{(a) Squared error.} Let the members $\lamh^{(1)},\dots,\lamh^{(M)}$ of a blend be forecasts
+of one hour's price $\lam$, with weights $w_k\ge0$, $\sum_kw_k=1$, and let
+$\lamh=\sum_kw_k\lamh^{(k)}$ be the blend. At every hour,
+\begin{equation}
+\sum_kw_k\bigl(\lamh^{(k)}-\lam\bigr)^2=\bigl(\lamh-\lam\bigr)^2+\sum_kw_k\bigl(\lamh^{(k)}-\lamh\bigr)^2 .
+\label{eq:identity}
+\end{equation}
+(Write $\lamh^{(k)}-\lam=(\lamh^{(k)}-\lamh)+(\lamh-\lam)$ and square; the cross term is
+$2(\lamh-\lam)\sum_kw_k(\lamh^{(k)}-\lamh)=0$.) Averaged over hours: the squared error of the blend
+is the weighted mean of the members' squared errors \emph{minus} the weighted spread of the
+members around the blend. For the two members of \eqref{eq:blend}, with weights $w$ and $1-w$,
+the spread is $w(1-w)$ times the mean of $(\lamh^{\net}-\lamh^{\fo})^2$. So a blend gains exactly
+as much as its members disagree. On the walk-forward hours, in $(\$/\mathrm{MWh})^2$: net pair 485.43, forest 212.94,
+weighted mean $0.7\times485.43+0.3\times212.94=403.69$, spread $0.21\times293.23=61.58$, blend
+$403.69-61.58=342.11$ (residual $6\cdot10^{-14}$). The blend beats the weighted mean of its members
+and is worse than the forest; the identity guarantees only the first. As a function of the
+forest's weight $\omega=1-w$,
+\[
+\mathrm{MSE}(\omega)=(1-\omega)\,485.43+\omega\,212.94-\omega(1-\omega)\,293.23,
+\]
+smallest at $\omega=0.965$. Price error would choose almost pure forest; revenue chooses 0.3
+(Table~\ref{tab:sweep}). The weight cannot be justified by price error, only by revenue.
+
+\emph{(b) The SPO+ loss.} $L$ is convex in the forecast (Section~\ref{sec:loss}), so by Jensen's
+inequality the loss of a weighted average is at most the weighted average of the losses:
+\[
+L\bigl(0.7\,\lamh^{\net}+0.3\,\lamh^{\fo};\lam\bigr)\ \le\ 0.7\,L\bigl(\lamh^{\net};\lam\bigr)+0.3\,L\bigl(\lamh^{\fo};\lam\bigr).
+\]
+This holds on all 275 walk-forward days under both LPs. In dollars per day, lossless LP: net pair
+93.09, forest 113.01, weighted mean 99.06, blend 92.06; relaxed lossy LP: 85.87, 100.42, 90.24 and
+82.94. The blend is below both members on 96 days (lossless) and 101 (relaxed lossy), never above
+both. As a function of the forest's weight, the mean loss is flat between 0.1 and 0.5:
+\begin{center}
+\small
+\begin{tabular}{lrrrrrrrr}
+\toprule
+forest weight $1-w$ & 0 & 0.1 & 0.2 & 0.3 & 0.4 & 0.5 & 0.75 & 1\\
+\midrule
+mean $L$, lossless LP & 93.09 & 92.22 & 91.93 & 92.06 & 92.63 & 93.60 & 99.69 & 113.01\\
+mean $L$, relaxed lossy LP & 85.87 & 84.38 & 83.42 & 82.94 & 82.89 & 83.38 & 88.54 & 100.42\\
+mean regret, lossless LP & 8.95 & 8.91 & 8.84 & 8.67 & 9.07 & 9.12 & 9.78 & 12.45\\
+mean regret, relaxed lossy LP & 8.93 & 8.75 & 8.35 & 8.09 & 8.26 & 8.14 & 8.73 & 11.31\\
+\bottomrule
+\end{tabular}
+\end{center}
+(one-day plans from an empty battery; the loss is lowest at 0.2 for the lossless LP and at 0.4 for
+the lossy one, and the regret at 0.3 for both).
+
+\emph{(c) Revenue is not concave.} Revenue is a step function of the forecast, so neither
+inequality carries over to it. On the walk-forward days the blend earns less than the weighted
+mean of its members' revenues on 79 days (29\%, lossless) and 96 days (35\%, lossy), and less than
+both members on 6 and 15 days. Over the whole split it earns more than the weighted mean of its
+members on all five splits for both batteries, and more than its better member, the net pair, in
+seven of the ten totals (below it for the lossless battery on bwd, m3 and ilv).
+
+\emph{(d) The members make different mistakes.} The errors in the shape of the day (forecast minus
+price, each day's mean error removed) of the net pair and of the forest have a correlation of 0.71;
+those of the two nets, 0.98 (Note~4). The members differ in model class, inputs and loss, which is
+what makes the spread in \eqref{eq:identity} large.
+
+\subsection{The evidence on all five splits and against seed noise}\label{sec:splits}
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrr}
+\toprule
+split (days) & deployed (reference) & net pair alone & forest alone & forest weight 0.5 & 7-day mean\\
+\midrule
+\multicolumn{6}{l}{\emph{lossless}}\\
+fwd (275) & 86,970 & \pe{86,891}{63} & \pe{85,928}{306} & \pe{86,845}{63} & \pe{86,120}{156}\\
+bwd (274) & 98,082 & \pe{98,157}{92} & \pe{97,122}{401} & \pe{97,761}{365} & \pe{97,372}{175}\\
+bwd$'$ (273) & 96,464 & \pe{96,539}{92} & \pe{95,864}{181} & \pe{96,503}{59} & --\\
+qtr (366) & 119,686 & \pe{119,597}{67} & \pe{118,947}{178} & \pe{119,634}{66} & \pe{118,689}{182}\\
+m3 (366) & 119,532 & \pe{119,554}{90} & \pe{118,805}{181} & \pe{119,613}{73} & \pe{118,689}{190}\\
+ilv (366) & 119,541 & \pe{119,585}{78} & \pe{118,718}{166} & \pe{119,379}{83} & \pe{118,689}{204}\\
+\midrule
+\multicolumn{6}{l}{\emph{lossy}}\\
+fwd (275) & 78,512 & \pe{78,431}{67} & \pe{77,583}{306} & \pe{78,464}{62} & \pe{77,624}{160}\\
+bwd (274) & 89,751 & \pe{89,684}{78} & \pe{88,681}{369} & \pe{89,403}{330} & \pe{88,517}{166}\\
+bwd$'$ (273) & 88,241 & \pe{88,174}{78} & \pe{87,494}{183} & \pe{88,217}{65} & --\\
+qtr (366) & 107,762 & \pe{107,614}{73} & \pe{106,929}{180} & \pe{107,657}{66} & \pe{106,286}{183}\\
+m3 (366) & 107,650 & \pe{107,552}{80} & \pe{107,036}{170} & \pe{107,714}{72} & \pe{106,286}{197}\\
+ilv (366) & 107,741 & \pe{107,664}{61} & \pe{106,893}{200} & \pe{107,635}{81} & \pe{106,286}{202}\\
+\bottomrule
+\end{tabular}
+\caption{The deployed blend on every split, with each member alone, the equal average (forest weight
+0.5) and the 7-day mean; totals in dollars, $\pm$ against the deployed blend on the same split.
+bwd$'$: backward without 5 August.}
+\label{tab:five}
+\end{table}
+
+Table~\ref{tab:five}:
+\begin{itemize}
+\item \emph{The forest alone is worse everywhere}: 2.4 to 5.0 standard errors below the blend in all
+ten split-and-battery cells.
+\item \emph{The net pair alone is worse for the lossy battery}: below the blend on all five splits, by
+0.9 to 2.0 standard errors. For the lossless battery the two are level ($-1.2$, $+0.8$, $-1.3$, $+0.2$,
+$+0.6$).
+\item \emph{The equal average (forest weight 0.5)} is below the blend in eight cells by 0.8 to 2.0
+standard errors and above it in two (every third month, $+1.1$ and $+0.9$); none of the ten is beyond
+2.0. On the full grid of Table~\ref{tab:sweep}, 0.3 has the largest total in four of the eight totals
+of the other four splits (in one of them level with 0.2 to the dollar); in the other four the
+largest is at forest weight 0, 0.5, 0.5 and 0.1, by 0.7 to 1.1 standard errors above 0.3 (Note~4).
+Counting all ten cells of the five splits, the number in which a weight beats 0.3 is 3 for weight
+0 and for 0.1, 2 for 0.2, 0.4 and 0.5, and 0 for every forest weight from 0.6 up (0.6, 0.7,
+0.75, 0.8, 0.9 and 1).
+\end{itemize}
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrrrrc}
+\toprule
+& \multicolumn{2}{c}{walk-forward} & \multicolumn{2}{c}{backward without 5 August} & 5 August on bwd,\\
+forest weight $1-w$ & lossless & lossy & lossless & lossy & lossless / lossy\\
+\midrule
+0 (net pair alone) & \pe{86,891}{63} & \pe{78,431}{67} & \pe{96,539}{92} & \pe{88,174}{78} & 1,618 / 1,510\\
+0.1 & \pe{86,902}{57} & \pe{78,375}{55} & \pe{96,532}{76} & \pe{88,214}{58} & 1,618 / 1,510\\
+0.2 & \pe{86,922}{49} & \pe{78,464}{43} & \pe{96,534}{72} & \pe{88,241}{46} & 1,618 / 1,510\\
+0.3 (deployed; reference) & 86,970 & 78,512 & 96,464 & 88,241 & 1,618 / 1,510\\
+0.4 & \pe{86,859}{54} & \pe{78,413}{51} & \pe{96,498}{33} & \pe{88,263}{48} & 1,258 / 1,186\\
+0.5 & \pe{86,845}{63} & \pe{78,464}{62} & \pe{96,503}{59} & \pe{88,217}{65} & 1,258 / 1,187\\
+0.75 & \pe{86,663}{103} & \pe{78,272}{96} & \pe{96,438}{77} & \pe{88,085}{87} & 1,258 / 1,188\\
+1 (forest alone) & \pe{85,928}{306} & \pe{77,583}{306} & \pe{95,864}{181} & \pe{87,494}{183} & 1,258 / 1,188\\
+\bottomrule
+\end{tabular}
+\caption{The weight on walk-forward and on the backward split without 5 August, shipped seeds; totals
+$\pm$ against weight 0.3. Last column: the blend's revenue on 5 August (backward split), in dollars.}
+\label{tab:weightbwd}
+\end{table}
+
+Table~\ref{tab:weightbwd} shows the backward split. With 5 August included, the weights 0 to 0.3
+sell into that day's spike and the weights 0.4 to 1 do not, which alone makes them about 360 / 324
+dollars apart. Without that day nothing between 0 and 0.75 is more than 1.8 standard errors from
+0.3, and 0.3 is the \emph{lowest} of the weights 0 to 0.5 for the lossless battery; the forest alone
+is 3.3 / 4.1 standard errors below.
+
+\begin{table}[htbp]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrcrrc}
+\toprule
+& \multicolumn{3}{c}{walk-forward, 30 seed combinations} & \multicolumn{2}{c}{bwd$'$, 20 combinations} & best weight\\
+forest weight $1-w$ & lossless & lossy & beats 0.3 & lossless & lossy & (fwd, of 30)\\
+\midrule
+0 & \pe{86,853}{65} & \pe{78,360}{62} & 18 / 6 & \pe{96,508}{49} & \pe{88,102}{44} & 8 / 1\\
+0.1 & \pe{86,843}{45} & \pe{78,351}{40} & 17 / 7 & \pe{96,530}{33} & \pe{88,146}{30} & 11 / 1\\
+0.2 & \pe{86,830}{20} & \pe{78,363}{20} & 17 / 6 & \pe{96,541}{18} & \pe{88,191}{14} & 0 / 0\\
+0.3 (deployed; reference) & 86,833 & 78,397 & -- & 96,530 & 88,212 & 6 / 4\\
+0.4 & \pe{86,830}{18} & \pe{78,421}{21} & 15 / 24 & \pe{96,530}{20} & \pe{88,242}{24} & 5 / 9\\
+0.5 & \pe{86,799}{34} & \pe{78,430}{36} & 6 / 22 & \pe{96,502}{41} & \pe{88,222}{46} & 0 / 15\\
+0.75 & \pe{86,612}{68} & \pe{78,259}{69} & 0 / 2 & \pe{96,368}{87} & \pe{88,069}{85} & 0 / 0\\
+1 (forest alone) & \pe{86,066}{169} & \pe{77,690}{169} & 0 / 0 & \pe{95,964}{167} & \pe{87,578}{170} & 0 / 0\\
+\bottomrule
+\end{tabular}
+\caption{The weight with the seeds averaged: six net seed sets $\times$ five forest seeds on
+walk-forward, four $\times$ five on the backward split without 5 August. Each total is the
+seed-averaged daily revenue summed over the days, $\pm$ against the same for weight 0.3. ``beats
+0.3'': combinations in which the weight's total exceeds that of 0.3 fitted with the same seeds
+(lossless / lossy). ``best weight'': combinations in which that weight has the largest total of the
+eight.}
+\label{tab:seedweight}
+\end{table}
+
+Table~\ref{tab:seedweight} repeats the sweep for every seed combination. Averaged over the seeds:
+\begin{itemize}
+\item \emph{Forest weights 0.75 and 1 are worse.} 0.75 is 3.2 / 2.0 standard errors below 0.3 on
+walk-forward and 1.9 / 1.7 below on the backward split; the forest alone 4.5 / 4.2 and 3.4 / 3.7.
+Neither beats 0.3 in more than 2 of the 30 walk-forward combinations.
+\item \emph{Between 0 and 0.5 the weight is not pinned down.} For the lossless battery the totals are
+flat (86,853, 86,843, 86,830, 86,833, 86,830, 86,799 for 0 to 0.5; none more than 1.0 standard errors
+from 0.3). For the lossy battery they rise with the forest weight up to 0.5 (78,360 to 78,430; 0.4
+and 0.5 are 1.2 and 0.9 standard errors \emph{above} 0.3 and beat it in 24 and 22 of the 30
+combinations). On the backward split without 5 August the lossless totals are again flat, and for
+the lossy battery the net pair alone and 0.1 are 2.5 and 2.2 standard errors below 0.3.
+\item \emph{The best weight changes with the seeds}: for the lossless battery it is 0 or 0.1 in 19 of
+the 30 combinations, 0.3 in 6 and 0.4 in 5; for the lossy battery 0.4 or 0.5 in 24 and 0.3 in 4.
+\end{itemize}
+
+\subsection{What this shows, and the caveat}\label{sec:caveat}
+\emph{Separated:} a blend dominated by the forest is worse. The forest alone is 2.4 to 5.0 standard
+errors below the blend on every split with the shipped seeds and 3.4 to 4.5 below with the seeds
+averaged; weight 0.75 is about 2 to 3 below on walk-forward and 1.7 to 1.9 below on backward.
+
+\emph{Not separated:} the weight anywhere between 0 and 0.5. The two batteries lean in different
+directions inside that range: less forest is as good or better for the lossless battery, more forest
+for the lossy one. 0.3 lies between them; the data are consistent with it, and equally with 0.2 or
+0.4.
+
+\emph{The caveat.} The weight was chosen on the walk-forward days, with the shipped seeds, so its
+lead there is optimistic. The shipped seeds give the highest (lossless) and second highest (lossy)
+of the 30 walk-forward totals at 0.3; with the seeds averaged, 0.3 earns 86,833 / 78,397 and the
+equal average \pe{86,799}{34} / \pe{78,430}{36}, and on the backward split without 5 August 96,530
+/ 88,212 against \pe{96,502}{41} / \pe{88,222}{46}. The deployed totals 86,970 / 78,512 are the top
+of the seed range, not its centre. On the backward split with 5 August the blend's lead over the
+weights from 0.4 up comes from one day decided by 0.09~\$/MWh, and 9 of the 20 seed combinations
+lose that day at weight 0.3; that is not evidence for the weight. Price error argues the other way
+throughout (13.71, 10.55, 8.61, 5.54~\$/MWh at forest weight 0, 0.3, 0.5, 1).
+
+\emph{Why the forest is kept, with weight 0.3.}
+\begin{itemize}
+\item \emph{The lossy battery.} Without the forest the lossy battery earns less on all five splits
+(0.9 to 2.0 standard errors with the shipped seeds), and with the seeds averaged 0.6 standard errors
+less on walk-forward and 2.5 less on the backward split without 5 August (\pe{88,102}{44} against
+88,212). Some forest is better than none for the lossy battery: the one pattern that repeats across
+splits and seeds at the low end.
+\item \emph{Different mistakes} (Section~\ref{sec:avg}): correlation 0.71 between the members' errors;
+the blend's SPO+ loss is below both members' on about a third of the days.
+\item \emph{A pull towards the true level and swing.} The forest keeps the level and the swing close to
+the prices, which the lossy plan reads: the blend's price error is 10.55 against 13.71 for the net
+pair, and its daily swing 1.23 times the true one against 1.38 (Note~4).
+\item \emph{Two independent methods at run time}: either can fail and the other carries the forecast
+(Section~\ref{sec:runtime}).
+\item \emph{Not more than about half}: from 0.75 up the blend is separated as worse.
+\end{itemize}
+
+Figure~\ref{fig:days} shows the three forecasts on six walk-forward days.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{forecast_days}
+\caption{Walk-forward forecasts on six days of the validation period (1 April to 31 December): the
+true price (heavy solid line), the net pair (dashed), the forest (dotted) and the deployed blend
+(thin solid line with open circles). Each forecast comes from models fitted only on the days before
+that month. Each panel has its own price scale. The net pair exaggerates the swing of the day, the
+forest stays near the price level, and the blend lies between them, nearer the net pair. On 5
+August the price reaches 420~\$/MWh at hour 20; the forecasts reach about half of that (net pair 198,
+forest 244, blend 212), but the deployed schedule still sells in hours 19 and 20, the two dearest
+hours, which is what the revenue depends on (Note~1).}
+\label{fig:days}
+\end{figure}
+
+%======================================================================
+\section{Questions you may be asked}\label{sec:qa}
+Short answers; the section named at the end of each has the details. Totals are walk-forward (275
+days), lossless / lossy, unless stated otherwise.
+
+\subsection*{The neural net}
+\begin{enumerate}[label=\textbf{Q\arabic*.},ref=\arabic*,leftmargin=*,itemsep=4pt]
+\item \textbf{Why 19 inputs?} 15 inputs describe the hour and its day (seven lagged prices of the
+hour, five net-load terms, three day summaries) and four encode the hour of day. The count follows
+from that design; it was not tuned. Removing the five net-load terms costs 3.2 to 4.4 standard
+errors in the blend on both splits, the one group the data clearly support; the other groups are
+not separated, and the nine net-load and hour inputs alone are within 2.0 standard errors of all 19.
+(Section~\ref{sec:inputs})
+\item \textbf{Why these inputs?} Each answers a question the 7-day mean leaves open: how today's load
+differs from the past week and from yesterday, how the hour's price has moved, what the rest of the
+day looks like, and which hour it is. The net responds to the within-day shape of net load and of
+yesterday's prices, not to their level ($+0.17\,d$ and $-0.01\,d$ for a uniform rise $d$), which is
+what the schedule needs. (Section~\ref{sec:inputs})
+\item \textbf{Which inputs matter most?} For the fitted output: yesterday's price of the hour, today's
+net-load forecast and its gap to the week, and the day summaries (shuffling moves the output by
+10.11, 8.89 and 4.26~\$/MWh, and 10.96 for the day summaries together, mostly as a shift of the whole
+day). For revenue, only the net-load group is separated. (Section~\ref{sec:inputs})
+\item \textbf{Why 16 hidden units?} 4, 8, 32 and 64 were tested and none is separated from 16 in the
+blend. In sample, revenue keeps rising with size; out of fold it does not, so extra units only fit
+the training days. Fit time hardly depends on the size, and 16 sits in the middle of the flat range.
+(Sections~\ref{sec:hidden}, \ref{sec:opt})
+\item \textbf{Why not a deeper or bigger network?} With 366 days, extra flexibility fits the training
+days and not new ones. Two and three hidden layers earn \pe{86,866}{85} / \pe{78,441}{71} and
+\pe{86,873}{86} / \pe{78,505}{75} against 86,970 / 78,512 on walk-forward, and more than the
+deployed net on the backward split, never by more than 1.2 standard errors either way. Attention
+across the 24 hours (2,585 parameters) is below the deployed blend in all eighteen totals of its
+nine settings, by 0.2 to 2.5 standard errors (best \pe{86,907}{85} / \pe{78,480}{82}). None is
+separated. One layer is the smallest that works as well, and it keeps the simple bound on the
+correction. (Section~\ref{sec:hidden})
+\item \textbf{Why $\tanh$?} It is bounded, so the correction can never exceed about $5.5\,\sigma_i$
+whatever the inputs; it is smooth and centred at zero, so the units start in their near-linear range.
+ReLU was tested: \pe{86,770}{84} / \pe{78,513}{83}, not separated, with the lossless sign reversing
+between the splits. $\tanh$ is kept for the bound. (Section~\ref{sec:hidden})
+\item \textbf{Why predict a correction to the 7-day mean, starting from zero?} The 7-day mean is the
+best forecast that needs no training: it beats the means of the last 5, 3 and 2 days, yesterday's
+prices and the 7-day median by 1.5 to 7.9 standard errors. With the output layer at zero, training
+starts exactly there and only learns what it gets wrong. Removing the base lowers all eight cells
+(pair and blend), though in the blend only one by two standard errors. (Sections~\ref{sec:base},
+\ref{sec:hidden})
+\item \textbf{Why train on SPO+ and not on price error?} The plan reads the order of the hours, and
+squared error is almost all level and size of swing. The same net trained on squared error has a
+price error of 5.83 but earns \pe{84,384}{251} / \pe{76,807}{227} against the 7-day mean's 86,120 /
+77,624; in the blend, \pe{85,551}{174} / \pe{77,580}{161} against 86,970 / 78,512. (Section~\ref{sec:loss})
+\item \textbf{Is the SPO+ loss the revenue lost?} No. It is a convex upper bound on the regret that is
+zero when the forecast is exact; it is loose (for the blend 92.06 against a regret of 8.67 dollars per
+day, lossless LP) and correlates only weakly with the regret over days. The scalar the code returns
+is not the loss either; it only carries the right gradient. (Section~\ref{sec:loss})
+\item \textbf{Then why trust it, and was another loss built on the schedule tried?} It is convex in
+the forecast, zero at the truth and above the regret, and two LP solves give its subgradient, so a
+net can be trained on it with gradient steps. That it trains the right thing is shown by revenue,
+not by theory: through the same net, SPO+ earns 86,774 to 86,891 / 78,132 to 78,431 (the two
+nets and their pair, alone) against 84,384 / 76,807 for squared error with the same weight decay
+and 86,511 / 78,283 with weight decay 1. Boosted trees fitted to the SPO+ subgradient earn
+\pe{86,650}{137} / \pe{78,412}{124} in place of the net pair in the blend, below the deployed
+86,970 / 78,512 (Note~4). No other loss built on the schedule was tested (for example one that
+smooths the LP by adding random noise to the costs, or one that differentiates through the LP
+itself). (Section~\ref{sec:loss})
+\item \textbf{Why does the forecast not match the prices?} SPO+ ties the net to the order of the
+hours, not to the level or the swing: the net pair is 5.6~\$/MWh too high on average and swings 1.38
+times as much as the price, so its price error (13.71) is worse than the 7-day mean's (8.91). The
+lossless plan reads only order and signs, so this costs it nothing: dividing each day's
+deviations of the two nets from their own daily mean by 1.61 and 1.47 and moving each day's mean
+to that of the 7-day mean brings their price errors to 8.80 and 8.71 with lossless revenue
+unchanged. The forest pulls the blend back
+part of the way (10.55). (Sections~\ref{sec:norm}, \ref{sec:netlimits})
+\item \textbf{Why two nets?} The two batteries have different feasible sets, and the loss is built on
+the feasible set; the two LPs give different training signals (subgradients differ in 38\% of
+entries). The lossless-LP net alone is worse for the lossy battery on all five splits (1.6 to 2.8
+standard errors in the blend), and more seeds do not repair it. A matched single net per battery is
+not separated from the pair; the pair is never clearly worse and gives one forecast for both.
+(Section~\ref{sec:seeds})
+\item \textbf{The lossy net is trained through a relaxation that the real battery cannot follow on
+142 of the 366 days. Does it learn the wrong thing?} Not measurably. Alone, the lossy-LP net
+earns more for the lossy battery than the lossless-LP net on walk-forward (\pe{78,389}{115}
+against 78,132, $z=+2.2$), every third month ($+2.2$) and every fourth week ($+1.7$), and is level
+on the backward and blocked-quarter splits ($+0.0$, $-0.2$). The relaxation is exact on every day
+without a negative price, its true-price plan is executable on 224 of the 366 days, and it keeps
+the feasible set a polytope, which SPO+ needs. At run time the mixed-integer step replans the days
+on which the LP charges and discharges in the same hour (103 of the 275 walk-forward days). What a
+net trained through the mixed-integer problem would gain was not measured; that problem's
+feasible set is not a polytope, so SPO+ does not apply to it as it stands.
+(Sections~\ref{sec:loss}, \ref{sec:seeds})
+\item \textbf{Why average three seeds?} The training problem is not convex, so the result depends on
+the random start. The three-seed average beats the mean of its three one-seed members by 2.4 to 3.4
+standard errors as a pair alone, and by 2.5 to 2.9 in three of four blend cells. 8 and 18 seeds add
+nothing measurable, and each seed adds a third to the fit time. (Section~\ref{sec:seeds})
+\item \textbf{Why 120 steps and a step size of 0.01?} Together they decide how far training moves the
+forecast from the 7-day mean. More steps or a larger step fit the training days better but not new
+days; 60 and 240 steps, 0.003 and 0.03 are not separated from the deployed values. 0.03 leans
+slightly higher in the blend ($+1.0$ / $+1.1$ standard errors pooled over three seed sets), a lean and
+not a separation. (Section~\ref{sec:opt})
+\item \textbf{What does the weight decay do?} It adds $10^{-3}\theta$ to the gradient of all 361
+numbers, the same as $\frac\rho2\|\theta\|^2$ in the objective (not AdamW's decoupled decay). It has
+no measurable effect: 0, $10^{-4}$ and $10^{-2}$ move the blend forecast by 0.08 to 0.38~\$/MWh, less
+than a change of seeds, and the totals by at most 80 dollars. (Sections~\ref{sec:loss}, \ref{sec:opt})
+\item \textbf{Why weight each day by $1/\sigma_i$, when revenue is in dollars and volatile weeks hold
+more money?} The loss scales with the prices, so dividing by $\sigma_i$ measures each day in units
+of its own week; without it a day in the most volatile week ($\sigma_i=58.76$) would count about
+8.5 times as much as the same relative mistake in the calmest ($\sigma_i=6.90$), and a few volatile
+weeks would decide the fit. With the weight, the gradient that reaches the net's output is
+$q_i/N$ in MWh, the same size on every day. The price is that the net is trained on a loss
+relative to each week's scale, not in dollars. Training on the loss in dollars was not tested.
+(Section~\ref{sec:loss})
+\end{enumerate}
+
+\subsection*{The random forest}
+\begin{enumerate}[label=\textbf{Q\arabic*.},ref=\arabic*,leftmargin=*,itemsep=4pt,resume]
+\item \textbf{Why 200 trees?} At 200 the part of the error that more trees can remove is 0.26\% of the
+squared error; infinitely many would lower the root mean squared error from 14.59 to 14.57~\$/MWh.
+In the blend 25 trees are worse on walk-forward only, and 50, 100 and 500 are not separated. Cost
+grows linearly (500 trees: a 22~MiB file and 17~ms per forecast, against 8.9~MiB and 5.3~ms).
+(Sections~\ref{sec:whyforest}, \ref{sec:forest-settings})
+\item \textbf{Why 5 rows per leaf?} Every leaf then averages at least five hours, which smooths
+single-hour spikes and keeps the trees moderate (893 leaves and 8.9~MiB, against 5,548 leaves and
+43.6~MiB with one row). 1 to 20 rows are not separated in the blend; 20 raises the forest's price
+error on backward. (Section~\ref{sec:forest-settings})
+\item \textbf{Why half of the inputs at each split?} To make the trees differ: otherwise yesterday's
+price and today's net-load forecast would top nearly every tree. scikit-learn tries
+$\lfloor0.5\times21\rfloor=10$ inputs. With all 21, the forest alone is worse on walk-forward ($z=-3.6$ /
+$-3.3$) and less accurate; in the blend neither 21 nor 6 is separated from 10.
+(Sections~\ref{sec:whyforest}, \ref{sec:forest-settings})
+\item \textbf{Why no depth limit?} The leaf rule already stops the trees at 19 to 28 levels. A limit of
+6 makes the forest much less accurate (price error up by more than five standard errors); a limit
+of 10 is level; in the blend neither is separated. (Section~\ref{sec:forest-settings})
+\item \textbf{Why have the forest at all, if alone it earns no more than the 7-day mean?} Its value is
+in the blend. Without it the lossy battery earns less on all five splits (0.9 to 2.0 standard errors),
+and with the seeds averaged 2.5 standard errors less on the backward split without 5 August. Its
+mistakes differ from the net's (correlation 0.71), it pulls the level and swing towards the prices,
+and it is an independent fallback at run time. (Section~\ref{sec:caveat})
+\item \textbf{Why do the forest and the net have different inputs?} Each set was designed for its
+model. The net corrects the 7-day mean, so it takes all seven lags and the gaps that explain a
+deviation from them; the forest predicts the price directly, so it takes the 7-day mean itself, the
+neighbouring hours' load and more summaries of the day (lowest, highest, $\sigma_i$). The two sets
+were not tested against each other; within the forest only the day summaries register in the blend.
+(Sections~\ref{sec:inputs}, \ref{sec:forest-groups})
+\item \textbf{What is the always-zero forest column?} A placeholder, added with the label ``horizon (0 =
+today)'', that has always been zero. It is never used for a split and has importance 0, but when
+it is among the 10 inputs drawn at a node (probability $10/21$) it uses up a draw, so a node where
+it is the only constant input compares 9.52 informative inputs on average instead of 10. Removing
+it is indistinguishable from changing the seed, so it was left in place rather than change the
+shipped forest. (Sections~\ref{sec:whyforest}, \ref{sec:forest-groups})
+\end{enumerate}
+
+\subsection*{The blend}
+\begin{enumerate}[label=\textbf{Q\arabic*.},ref=\arabic*,leftmargin=*,itemsep=4pt,resume]
+\item \textbf{Why 0.7 / 0.3?} It has the largest walk-forward total for both batteries on the grid
+$0,0.1,\dots,1$. With the seeds averaged, everything from 0 to 0.5 forest is level; the lossless
+battery leans to less forest, the lossy battery to more, and 0.3 lies between. Forest weights of 0.75
+and above are separated as worse. (Sections~\ref{sec:weight}, \ref{sec:splits})
+\item\label{q:overfit} \textbf{Is the weight overfitted to the walk-forward days, and is 86,970 /
+78,512 biased upward?} Partly, and yes. The weight and the net's settings were chosen on those days with the
+shipped seeds, which give the highest (lossless) and second highest (lossy) of 30 seed
+combinations at 0.3, so their lead there is optimistic. With the seeds averaged, 0.3 earns 86,833
+/ 78,397, the fairer headline for the design on these days, and 0.5 \pe{86,799}{34} /
+\pe{78,430}{36}: level. What is robust is the range: some forest, not more than about half.
+(Sections~\ref{sec:read}, \ref{sec:caveat})
+\item \textbf{How can an average beat both of its members?} For squared error the blend's error is
+the weighted mean of the members' errors minus their spread, an exact identity; for the convex SPO+
+loss the blend's loss is at most the weighted mean (Jensen), and it is below both members on about a
+third of the days. Revenue has no such guarantee (the blend earns less than the weighted mean of its
+members on 29\% / 35\% of days), but in total it earns more on every split. (Section~\ref{sec:avg})
+\item \textbf{Why the same forecast for both batteries?} A matched model per battery was not better:
+the matched single nets are not separated from the pair, and both batteries gain from the forest.
+One forecast keeps one weight and one run-time path. (Sections~\ref{sec:seeds}, \ref{sec:runtime})
+\item \textbf{Why not a separate weight for each battery, or separate weights on the two nets?}
+With the seeds averaged, the lossless battery's best forest weight on walk-forward is 0
+(\pe{86,853}{65} against 86,833 for 0.3, $z=+0.3$) and the lossy battery's is 0.5
+(\pe{78,430}{36} against 78,397, $+0.9$); on the backward split without 5 August the best are 0.2
+(\pe{96,541}{18} against 96,530, $+0.6$) and 0.4 (\pe{88,242}{24} against 88,212, $+1.3$). The gains
+on offer, 11 to 33 dollars, are inside the noise, and two weights chosen on the same days would
+add to the selection optimism. Separate weights on the two nets were not searched; the extreme
+case, the matched net alone for each battery, is not separated from the pair.
+(Sections~\ref{sec:seeds}, \ref{sec:splits})
+\end{enumerate}
+
+\subsection*{Evidence, run time and limits}
+\begin{enumerate}[label=\textbf{Q\arabic*.},ref=\arabic*,leftmargin=*,itemsep=4pt,resume]
+\item \textbf{Is it overfitting?} Every number in this note is out of fold. The net pair earns 120,013 /
+108,014 on its own training days and 119,554 to 119,597 / 107,552 to 107,664 on the same days out of
+fold, so about 350 to 460 dollars do not carry over; the forest's price error is 2.35 in sample and
+5.54 out of fold. Larger or longer-trained nets fit the training days better but not new days, which
+is why the settings sit where they do. The remaining optimism is that the settings and the weight
+were chosen on the walk-forward days. (Sections~\ref{sec:opt}, \ref{sec:caveat})
+\item \textbf{How do you know the differences are not noise?} Every comparison is paired by day with a
+standard error, and is also checked on the backward split, against seed noise (the 30 seed
+combinations span about 245 dollars on walk-forward) and with the seeds averaged. Separated by those
+rules: the net-load inputs (and the net against the 7-day mean), three seeds against one, the
+lossless-LP net for the lossy battery, a forest-dominated blend, the forest's day summaries, and the
+7-day mean as the untrained base. Everything else is inside the noise, about 0.1 to 0.25\% of revenue.
+The next three questions take up the limits of this. (Section~\ref{sec:read})
+\item \textbf{The standard errors treat days as independent. Are they too small?} For comparisons
+against the 7-day mean, somewhat. Stored energy hardly links the days (274 of the 275 walk-forward
+days start with an empty battery), but price conditions persist, and the daily gaps against the
+7-day mean have a correlation of 0.05 to 0.35 with the next day's. A standard error from 7-day
+blocks is up to 1.6 times larger there (blend against the 7-day mean, lossless: 198 instead of
+156, $z$ from 5.4 to 4.3) and no larger between close variants (blend against the net pair: 58 to
+82 instead of 63 to 92). With blocks the separated findings keep their cells beyond two standard
+errors wherever this was checked, except the 7-day mean in place of the net pair inside the blend
+(1.5 to 3.0); the net pair alone stays 3.0 to 5.3 above the 7-day mean. (Section~\ref{sec:read})
+\item \textbf{About 300 comparisons were made. Do the separated findings survive?} If the two splits
+were independent, a gap beyond two standard errors in the same direction on both would arise by
+chance with probability about 0.1\% per comparison, about 0.3 false findings in 300; the splits
+share days, so the real rate is higher. The threshold that keeps the chance of any false
+finding among 300 comparisons at 5\% (the Bonferroni correction) is $|z|\approx3.8$. Beyond it:
+the net-load inputs (pair alone 4.5 to 6.2), the net pair against the 7-day mean (4.5 to 6.7),
+the forest alone (4.2 and 4.5 on walk-forward, seeds averaged), the lossless-LP net alone for the
+lossy battery on walk-forward (4.1) and the 7-day mean against the median of the seven days (7.4
+to 7.9). Three seeds against one (2.4 to 3.4 for the pair, 2.5 to 2.9 in the blend), the forest's
+day summaries (1.8 to 2.6) and the lossless-LP net for the lossy battery inside the blend (1.6 to
+2.8) rest on their repetition across splits and batteries, not on any single cell.
+(Section~\ref{sec:read})
+\item \textbf{The five splits reuse the same 366 days. Are they one piece of evidence counted five
+times?} They are not independent. The walk-forward and backward splits score the same 183 days of
+April to September with models fitted on different days; the other three score all 366 days.
+Agreement across the splits shows that a result does not depend on how the training days are cut;
+it is not a replication on new data, and no second year is available for one.
+(Section~\ref{sec:read})
+\item \textbf{The early walk-forward folds train on 90 days, the shipped models on 366. Do settings
+chosen there carry over?} The walk-forward folds train on 90 to 334 days (Note~1); the
+blocked-quarter, every-third-month and every-fourth-week splits train on 212 to 273 days and agree
+on the structural results: the forest alone is 3.6 to 5.0 standard errors below the blend on those
+three splits, and the net pair alone is below the blend for the lossy battery on all five. For
+the numerical settings they hint that more training days may favour a larger step: step size 0.03
+is above the deployed row on those three splits, by 0.1 to 1.8 standard errors. Fitting on all 366
+days cannot be validated without new data, so whether the settings are best there was not tested.
+(Sections~\ref{sec:read}, \ref{sec:opt}, \ref{sec:splits})
+\item \textbf{Is there leakage between training and validation days?} No validation day is ever a
+training target, and the standardisation constants and the forest are fitted on each fold's
+training rows only. Note~1's gaps handle the lags, which reach seven days back: walk-forward
+trains only on days before the month and leaves out the day before it; the backward split trains
+only on days after the month and leaves out the seven days right after it, whose lags would
+contain prices of the month; the blocked-quarter and every-third-month splits leave out the day
+before each held-out block and the seven days after it. The every-fourth-week split leaves out only one day on either side, so up to
+six training days after each held-out week carry held-out prices among their lag inputs, never as
+targets: a small optimism for that split only. Choosing the settings and the weight on the
+walk-forward days is selection, not leakage (Q\ref{q:overfit}). (Section~\ref{sec:read})
+\item \textbf{How many parameters?} The net: 361 per network ($304+16+16+1+24$; 360 free), six networks,
+2,166 in all, plus 38 standardisation constants per net that are computed, not trained. The forest:
+200 trees with 178,257 splits (an input and a threshold each) and 178,457 leaf values, about 535,000
+stored numbers in an 8.9~MiB file. (Sections~\ref{sec:net-model}, \ref{sec:tree})
+\item \textbf{How long do training and forecasting take?} One net (three seeds, 366 days): 7 to 18~s
+depending on how loaded the machine is, 86 to 93\% of it spent on 144,936 LP solves; the forest:
+about 1.4~s on 10 cores, 8~s on one. A forecast takes about 8.5 to 12~ms after the first call (net pair
+0.5~ms, the rest the forest); the first call also loads the two files. With refitting on, the
+evaluator loop averages about 1.4~s per day, slowest call 12.9~s, against a limit of 30~s.
+(Sections~\ref{sec:opt}, \ref{sec:refit})
+\item \textbf{What happens on price spikes?} Neither model forecasts a spike's height: the net is
+bounded to about $5.5\,\sigma_i$ around the 7-day mean and the forest to averages of past targets. On 5
+August (420~\$/MWh at hour 20) the forecasts reach 198, 244 and 212, but the schedule still sells in
+the two dearest hours. Spike days are not where revenue is lost: on the blocked-quarter split, run
+as one closed loop over all 366 days (Note~2), the deployed forecast earns 98.5\% of the
+known-price revenue on the 28 July--October spike days, against 97.2\% (lossless) and 96.8\%
+(lossy) on the 334 days without a spike. The risk is two close hours swapping order, as on
+5 August on the backward split. (Sections~\ref{sec:read},
+\ref{sec:netlimits}, \ref{sec:forestlimits})
+\item \textbf{What if a model file is missing or an input is NaN?} Missing or infinite inputs are set to
+the same hour's mean over the other days of that input. A model that fails to load, fails to predict
+or returns a non-finite price is left out and the weights are rescaled over the rest; with neither
+model, the forecast is the 7-day mean; if the solver fails, the zero schedule, which is always
+feasible. A failed refit keeps the model in use. (Sections~\ref{sec:runtime}, \ref{sec:refit})
+\item \textbf{Why refit during a run, and what does it cost?} Models fitted on January to March and
+refitted every 14 days through April to December earn \pe{86,884}{109} / \pe{78,433}{102} against
+86,513 / 78,072 frozen; every 7 or 28 days is level with 14. Each refit cycle spends three calls, one
+model each (7 to 15~s for a net, about 1~s for the forest), and a step over 20~s switches refitting
+off. (Section~\ref{sec:refit})
+\item \textbf{The gain from refitting models that start from the full year was never measured. Could
+it hurt?} It could not be measured with the released data, which has no second year. What limits
+the risk: each refit fits the model afresh with the same fixed seeds and settings on the latest
+365 rows, of which only 14 are new since the previous refit, so it is the shipped recipe applied
+to a training set that has moved by two weeks; a step that fails keeps the model in use; a step
+slower than 20~s turns refitting off for the rest of the run (the slowest call measured took
+12.9~s, against the evaluator's 30~s limit). (Section~\ref{sec:refit})
+\item \textbf{Why the median and the mean absolute deviation?} Both resist spike hours: one hour
+400~\$/MWh above the rest moves the week's mean by 2.4~\$/MWh but the median hardly at all, and the
+standard deviation is 1.11 to 3.12 times the mean absolute deviation, most in spike weeks. The floors
+(1~\$/MWh, 500~MW) only prevent division by zero and are never active. Mean and standard deviation
+were not tested in their place. (Section~\ref{sec:norm})
+\item \textbf{Why 7 days?} It is all the history the scheduler is given. As an untrained forecast on
+walk-forward, revenue rises with the number of days averaged for both batteries: the means of the
+last 5, 3 and 2 days and yesterday's prices are 2.6 to 5.6 standard errors below the 7-day mean
+(lossless), although their price errors are smaller. On the backward split the same holds except
+that 3 days edge out 5 for the lossy battery (88,011 against 87,996). (Section~\ref{sec:base})
+\item \textbf{Can the forecast be negative?} Yes, and so can prices: 151 of the 366 days have a negative
+price (lowest $-67.08$~\$/MWh). The blend forecasts a negative price on 109 of the 275 walk-forward
+days, all in hours 8 to 18. On such days the lossy LP may charge and discharge in the same hour, and
+the scheduler then solves the mixed-integer problem (103 of the 275 days). (Note~3; Section~\ref{sec:loss})
+\item \textbf{Would more data help?} Probably. The in-sample gap shows that the net could use more
+fit if it carried over, and winter-only models refitted on the months that follow earn
+\pe{86,884}{109} / \pe{78,433}{102} against 86,513 / 78,072 frozen. A second year of data, which
+would measure this directly, is not available. (Sections~\ref{sec:opt}, \ref{sec:refit})
+\end{enumerate}
+
+\end{document}
