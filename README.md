@@ -40,7 +40,7 @@ turns it off.
 | `validate.py`, `train.py`, `local_evaluator.py` | walk-forward validation, final fit, evaluator loop |
 | `artifacts/` | fitted models the schedulers load |
 | `data/` | the released CSVs |
-| `docs/` | notes with the equations: data split, price forecast, scheduling and MILP, SPO+ |
+| `docs/` | notes with the equations: data split, price forecast, scheduling and MILP, SPO+; `docs/figures/` holds their figures and `make_figures.py`, which draws them |
 | `experiment_*.py` | exploratory experiments written against earlier versions; not used by the schedulers |
 
 `artifacts/` holds the two fitted-model files the schedulers load: `mlp.npz` (the two neural
@@ -61,6 +61,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python validate.py          # walk-forward table below (about 3 minutes, then cached)
 .venv/bin/python train.py             # fit on the full year -> artifacts/
 .venv/bin/python local_evaluator.py   # evaluator loop on the training year (in-sample)
+.venv/bin/python docs/figures/make_figures.py   # figures of the notes (needs matplotlib)
 ```
 
 At run time the schedulers need `numpy`, `scipy` and, for the forest, `scikit-learn` and
@@ -97,8 +98,8 @@ differences; a gap smaller than about twice the `±` could be chance.
 
 Evaluator loop on the training year (in-sample; tests plumbing and run time, not revenue),
 with refitting on: 120,309.86 lossless and 108,508.85 lossy. Most calls take a few
-milliseconds; a refit step takes 5 to 15 s, so the average is about 1.4 s per day against a
-limit of 30 s per day.
+milliseconds; a refit step takes about 7 to 15 s for a net and about 1 s for the forest, so
+the average is about 1.4 s per day against a limit of 30 s per day.
 
 Other experiments:
 
@@ -108,10 +109,14 @@ Other experiments:
   validation splits of Note 1 the deployed blend is higher than the equal average in six of
   eight totals and lower in two, never by more than about two standard errors. The weight
   was chosen on the same walk-forward days, so that gap is somewhat optimistic.
-* Refitting during a run, tested as it runs with an earlier three-method forecast: models
-  fitted on January-March, then April-December through the evaluator loop. Frozen models
-  earned 86,539 lossless and 78,209 lossy; with refitting every 14 days, 86,790 and 78,522.
-  Starting from a full training year, the gain under grading is likely smaller.
+* Refitting during a run, tested as it runs: models fitted on January-March, then
+  April-December through the evaluator loop, refits using only the days before each call.
+  Frozen models earned 86,513 lossless and 78,072 lossy; refitting every 14 days 86,884 ± 109
+  and 78,433 ± 102 (`±` against the frozen run); every 7 days 86,877 ± 111 and 78,486 ± 105;
+  every 28 days 86,912 ± 108 and 78,459 ± 104. The slowest call took 12.9 s. This measures
+  the value of adding months of new data to winter-only models; starting from a full
+  training year, the gain under grading is likely smaller and could not be measured with
+  the released data.
 * Other net sizes, measured with w = 0.7 (`±` against 16 units, 86,970 and 78,512): 4 units
   86,747 ± 95 and 78,437 ± 88; 8 units 86,905 ± 45 and 78,472 ± 47; 32 units 86,893 ± 65 and
   78,408 ± 49. Deeper nets (2 x 16, 3 x 16, 2 x 32) also earned less than the single 16-unit

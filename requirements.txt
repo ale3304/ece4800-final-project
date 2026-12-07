@@ -4,5 +4,5 @@ scipy==1.18.1
 scikit-learn==1.9.1
 joblib==1.6.0
 pandas==3.1.2          # the local evaluator only
-torch==2.15.0          # training only; the schedulers predict with NumPy
-highspy==1.16.0        # training only: the LP oracle of the SPO+ loss (ess/spo.py)
+torch==2.15.0          # fitting the nets (train.py, and refitting during a run); prediction uses NumPy
+highspy==1.16.0        # the LP oracle of the SPO+ loss (ess/spo.py), used when fitting the nets

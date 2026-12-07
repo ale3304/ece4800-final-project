@@ -12,9 +12,9 @@ p_i=\argmax_{p\in\cP(s_i)}\ -\lamh_i\T p ,\qquad \lamh_i=F(x_i;\theta).
 \end{equation}
 This note is about $F$. Only the argmax matters, so what the forecast must get right is
 the \emph{shape} of the day (which hours are cheap, which are dear), not its level.
-$F$ is the plain average of two methods: the mean of the past week corrected by a small
-neural net, and a random forest. The same forecast is used for the lossless and the lossy
-battery.
+$F$ is a weighted average of two methods: the mean of the past week corrected by a small
+neural net (weight $0.7$), and a random forest (weight $0.3$). The same forecast is used
+for the lossless and the lossy battery.
 
 \section{Normalisation}
 Prices and net load are expressed relative to the trailing week, so a model learns how
@@ -136,24 +136,71 @@ $\hat y^{\text{forest}}_{i,h}$ stays inside the range of $y$ seen in training. S
 The forecast is $\lamh^{\text{forest}}_{i,h}=m_i+\sigma_i\,\hat y^{\text{forest}}_{i,h}$.
 
 \section{The deployed forecast}
-The deployed forecast is the plain average of the two methods; the two nets count as one
-method (\code{validate.py}, \code{blend}):
+The deployed forecast is a weighted average of the two methods, with weight $w=0.7$ on
+the nets and $1-w=0.3$ on the forest (\code{blend} in \code{config.json}); the two nets
+count as one method (\code{validate.py}, \code{blend}):
 \begin{equation}
-\lamh_i=\tfrac12\bigl(\lamh_i^{\text{net}}+\lamh_i^{\text{forest}}\bigr)
-=\tfrac12\Bigl(\tfrac12\bigl(\lamh_i^{\text{net, lossless}}+\lamh_i^{\text{net, lossy}}\bigr)
-+\lamh_i^{\text{forest}}\Bigr). \label{eq:avg}
+\lamh_i=0.7\,\lamh_i^{\text{net}}+0.3\,\lamh_i^{\text{forest}}
+=0.35\,\lamh_i^{\text{net, lossless}}+0.35\,\lamh_i^{\text{net, lossy}}
++0.3\,\lamh_i^{\text{forest}}. \label{eq:avg}
 \end{equation}
-Note~4 gives the reasons for averaging and for equal weights.
+Note~4 gives the reasons for combining the two methods and how the weights were chosen.
+Figure~\ref{fig:outputs} shows the net pair \eqref{eq:pair}, the forest and the deployed
+forecast on one day of the walk-forward split (Note~1).
 
-\emph{At run time} (\code{ess/runtime.py}, \code{forecast}). \code{train.py} fits both
-methods on all $366$ days and stores the nets in \code{artifacts/mlp.npz} and the forest in
-\code{artifacts/forest.joblib}. The two files are loaded separately. A method is left out
-if its file cannot be loaded or its prediction raises an error (each with a warning), or
-if one of its 24 prices is not finite; the forecast is then the other method alone. If
-neither is left the forecast is the 7-day mean in dollars, which needs only the day's
-inputs. A forecast is therefore always returned; scheduling and repair are in Note~3.
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{model_outputs}
+\caption{The three forecasts for 15 April, each made by models fitted on the days before
+April (Note~1) and drawn with the true price and the 7-day mean of past prices; the three
+panels have the same price scale. (a) The net pair \eqref{eq:pair} exaggerates the swing
+of the day: $111$~\$/MWh from its highest to its lowest hour, against $84$ for the true
+price, because its loss does not tie it to the level or the spread of the prices
+(Section~\ref{sec:earns}). (b) The forest stays close to the true price (swing $75$).
+(c) The deployed forecast \eqref{eq:avg}, labelled ``blend 0.7 / 0.3'', lies between the
+two, nearer the net pair (swing $100$).}
+\label{fig:outputs}
+\end{figure}
 
-\section{What it earns}
+\emph{At run time} (\code{ess/runtime.py}). \code{train.py} fits both methods on all $366$
+days and stores the nets in \code{artifacts/mlp.npz} and the forest in
+\code{artifacts/forest.joblib}. The two files are loaded separately. Each call fills
+missing inputs, runs the refit step that is due, and forecasts, in that order.
+
+\emph{Missing inputs} (\code{\_fill}). An input value that is NaN or infinite is replaced
+by the mean of the same hour over the remaining days of that input (the past week's
+net-load forecasts, net load or prices); in today's net-load forecast, by the mean of
+that hour over the past week's forecasts. An hour missing on every day takes the mean of
+the whole input. A warning is printed.
+
+\emph{Refitting during a run} (\code{ess/online.py}, \code{OnlineRefit};
+\code{refit\_days} $=14$ and \code{refit\_window} $=365$ in \code{config.json}). The
+inputs $x_i$ of each day are kept, and the inputs of the next day contain its prices
+$\lam_i$ (as yesterday's column of the past prices), so every day of the run becomes a
+training row $(x_i,\lam_i)$ one day later. The rows are those of the training year
+followed by those of the run. Each time 14 new rows have arrived, the three models are
+refitted on that day and the next two, one model per day so that no call runs long: the
+net through the lossless LP, then the net through the lossy LP, then the forest, each
+fitted with the settings of \code{train.py} on the latest 365 rows of its day. In a run
+of consecutive days the refits fall on days $15,16,17$, then $29,30,31$, and so on every
+14 days; a refitted model is used from the forecast of the day it is refitted on. A step that raises an error
+keeps the model in use, and a step that takes more than $20$~s turns refitting off for
+the rest of the run (each with a warning). A call that is not the day after the previous
+one (by its date and its number of days remaining) discards the rows of the run and
+returns to the stored models. Each battery keeps its own state; the two see the same
+days and the seeds are fixed, so they refit to the same models and the forecast stays the
+same for both. With \code{refit\_days} $=0$ the stored models are used throughout. The
+tables of this note do not involve this step: in the validation splits the models are
+fitted on each split's training days (Note~1).
+
+\emph{Forecast} (\code{forecast}). A method is left out if it cannot be loaded or its
+prediction raises an error (each with a warning), or if one of its 24 prices is not
+finite; the forecast is then the other method alone. If neither is left the forecast is
+the 7-day mean in dollars, which needs only the past week's prices. A finite forecast is
+therefore returned whenever one of the $168$ past prices is present; scheduling and repair
+are in Note~3.
+
+\section{What it earns}\label{sec:earns}
 Walk-forward revenue (Note~1), $\pm$ against the first row:
 \begin{center}
 \begin{tabular}{lrrr}
@@ -164,7 +211,7 @@ forecast & price error & lossless & lossy\\
 net \eqref{eq:net} trained through the lossless LP & 15.59 & $86{,}774\pm150$ & $78{,}132\pm157$\\
 net \eqref{eq:net} trained through the lossy LP & 12.66 & $86{,}832\pm162$ & $78{,}389\pm171$\\
 random forest & 5.54 & $85{,}928\pm329$ & $77{,}583\pm334$\\
-average of the two methods \eqref{eq:avg} (deployed) & 8.61 & $86{,}845\pm160$ & $78{,}464\pm172$\\
+weighted average \eqref{eq:avg} of the two methods (deployed) & 10.55 & $86{,}970\pm156$ & $78{,}512\pm160$\\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -180,6 +227,21 @@ $1.47$ times the standard deviation of the true prices (median over the walk-for
 days; forest $1.01$). Dividing each day's deviations from its own mean by that factor and
 moving the day's mean to that of the base brings their price error to $8.80$ and $8.71$
 and leaves their lossless revenue unchanged ($86{,}774$ and $86{,}832$).
+Figure~\ref{fig:days} shows the forecasts of the two methods and the deployed forecast on
+six of the walk-forward days.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{forecast_days}
+\caption{Walk-forward forecasts on six days of the validation period (1 April to
+31 December), with the true price. Each forecast comes from models fitted only on the days
+before that month (Note~1); the deployed forecast \eqref{eq:avg}, $0.7$ times the net pair
+plus $0.3$ times the forest, is labelled ``blend 0.7 / 0.3''. Each panel has its own price
+scale. On 5 August the price reaches
+$420$~\$/MWh at hour 20, and the forecasts about half of that (net pair $198$, forest
+$244$, deployed $212$).}
+\label{fig:days}
+\end{figure}
 
 \section{What is left}
 A scheduler that knew each day's prices would earn more. The table gives revenue as a
@@ -194,23 +256,23 @@ days & 7-day mean & deployed & 7-day mean & deployed\\
 \midrule
 all & 96.6 & 97.4 & 95.8 & 97.2\\
 \midrule
-Sunday & 95.6 & 97.5 & 93.4 & 97.5\\
-Monday & 96.2 & 97.3 & 95.7 & 97.3\\
-Tuesday & 97.0 & 97.5 & 96.3 & 97.3\\
-Wednesday & 96.7 & 97.2 & 96.4 & 97.0\\
+Sunday & 95.6 & 97.5 & 93.4 & 97.4\\
+Monday & 96.2 & 97.5 & 95.7 & 97.1\\
+Tuesday & 97.0 & 97.6 & 96.3 & 97.2\\
+Wednesday & 96.7 & 97.1 & 96.4 & 97.0\\
 Thursday & 97.5 & 97.9 & 96.9 & 97.8\\
-Friday & 97.2 & 97.6 & 96.5 & 97.3\\
-Saturday & 95.9 & 96.7 & 94.9 & 96.5\\
+Friday & 97.2 & 97.9 & 96.5 & 97.6\\
+Saturday & 95.9 & 96.5 & 94.9 & 96.3\\
 \midrule
-winter (Dec--Feb) & 97.8 & 97.8 & 95.0 & 97.1\\
-spring (Mar--May) & 96.4 & 97.6 & 96.3 & 97.7\\
-summer (Jun--Aug) & 95.9 & 96.8 & 95.8 & 96.9\\
-fall (Sep--Nov) & 96.7 & 97.4 & 95.7 & 97.1\\
+winter (Dec--Feb) & 97.8 & 97.8 & 95.0 & 96.9\\
+spring (Mar--May) & 96.4 & 97.7 & 96.3 & 97.8\\
+summer (Jun--Aug) & 95.9 & 96.7 & 95.8 & 96.7\\
+fall (Sep--Nov) & 96.7 & 97.7 & 95.7 & 97.3\\
 \bottomrule
 \end{tabular}
 \end{center}
-The deployed forecast keeps between $96.5\%$ and $97.9\%$ in every row; what is left is
-$6$ to $11$ dollars per day in every group. The 7-day mean is weakest at weekends, because
+The deployed forecast keeps between $96.3\%$ and $97.9\%$ in every row; what is left is
+$6$ to $12$ dollars per day in every group. The 7-day mean is weakest at weekends, because
 it averages five weekdays and two weekend days, and Sunday is where the trained methods
 add most. No weekday or season is handled badly, so a model with weights that depend on
 the calendar has little to recover.
@@ -232,21 +294,21 @@ forecast & July--October & 13--16 January & days & days\\
 \multicolumn{5}{l}{\emph{lossless}}\\
 known prices & $22{,}469\pm93$ & $3{,}513\pm22$ & $96{,}838\pm231$ & $122{,}821\pm253$\\
 7-day mean (reference) & 21{,}960 & 3{,}427 & 93{,}302 & 118{,}689\\
-deployed & $22{,}117\pm56$ & $3{,}430\pm62$ & $94{,}088\pm178$ & $119{,}634\pm195$\\
+deployed & $22{,}122\pm56$ & $3{,}455\pm41$ & $94{,}109\pm169$ & $119{,}686\pm182$\\
 \midrule
 \multicolumn{5}{l}{\emph{lossy}}\\
 known prices & $20{,}690\pm83$ & $2{,}914\pm51$ & $87{,}389\pm230$ & $110{,}993\pm252$\\
 7-day mean (reference) & 20{,}278 & 2{,}770 & 83{,}238 & 106{,}286\\
-deployed & $20{,}369\pm55$ & $2{,}801\pm40$ & $84{,}487\pm181$ & $107{,}657\pm192$\\
+deployed & $20{,}386\pm54$ & $2{,}793\pm41$ & $84{,}583\pm171$ & $107{,}762\pm183$\\
 \bottomrule
 \end{tabular}
 \end{center}
 Here stored energy is carried from day to day and the lossy plans obey the true dynamics,
 so the known-price totals differ from those of the table above. The spike days are not
 where the revenue is left: on the 28 July--October days the deployed forecast earns
-$98.4\%$ of the known-price revenue for both batteries, against $97.2\%$ (lossless) and
-$96.7\%$ (lossy) on the 334 other days. Of the revenue left over the year, $86\%$
-(lossless) and $87\%$ (lossy) is on the other days, $8$ to $9$ dollars per day. The four
-January days leave the most per day ($21$ and $28$ dollars), and there the deployed
-forecast is within one standard error of the 7-day mean.
+$98.5\%$ of the known-price revenue for both batteries, against $97.2\%$ (lossless) and
+$96.8\%$ (lossy) on the 334 other days. Of the revenue left over the year, $87\%$ is on
+the other days for both batteries, about $8$ dollars per day. The four January days leave
+the most per day ($15$ and $30$ dollars), and there the deployed forecast is within one
+standard error of the 7-day mean.
 \end{document}
