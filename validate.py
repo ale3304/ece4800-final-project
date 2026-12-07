@@ -70,7 +70,7 @@ def main():
     oof = walk_forward(X, P, "--refit" in sys.argv)
     va = np.arange(FIRST_VAL_ROW, len(X))
     rows = {"7-day mean of past prices (reference)": X[:, SL_PAST_PR].reshape(len(X), 7, 24).mean(1), **oof}
-    rows["average of the two methods (deployed)"] = blend(oof)
+    rows["net pair and forest, weighted (deployed)"] = blend(oof)
     daily = {(n, lossy): simulate(f[va], P[va], lossy) for n, f in rows.items() for lossy in (False, True)}
     ref = next(iter(rows))
     print(f"walk-forward, {len(va)} days, total revenue in dollars\n{'forecast':40s} {'lossless':>16s} {'lossy':>16s}")
