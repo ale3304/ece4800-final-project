@@ -21,9 +21,10 @@ def models(cfg):
             "forest": lambda: Forest(cfg["seed"], **cfg["forest"])}
 
 
-# plain average of the two methods; the two nets count as one method
-def blend(f):
-    return ((f["mlp_lossless"] + f["mlp_lossy"]) / 2 + f["forest"]) / 2
+# deployed forecast: net pair and forest weighted by "blend" in config.json (the two nets average first)
+def blend(f, w=None):
+    w = load_config()["blend"] if w is None else w
+    return (w["mlp"] * (f["mlp_lossless"] + f["mlp_lossy"]) / 2 + w["forest"] * f["forest"]) / (w["mlp"] + w["forest"])
 
 
 # (train_rows, val_rows) per calendar month, one day dropped at the boundary

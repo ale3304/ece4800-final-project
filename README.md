@@ -8,13 +8,20 @@ Energy storage scheduling in day-ahead electricity markets: `schedule_lossless` 
 Each day the scheduler
 
 1. builds scale-free features from the trailing 7 days (`ess/features.py`);
-2. forecasts today's 24 prices as the plain average of two methods: a small neural net
-   trained end-to-end with the SPO+ loss through the scheduling LP (two nets, one through
-   the lossless LP and one through the lossy LP, averaged), and a random forest trained on
-   price error;
+2. forecasts today's 24 prices as the plain average of two methods (`blend` in
+   `config.json`, 0.5 each): a small neural net trained end-to-end with the SPO+ loss through
+   the scheduling LP (two nets, one through the lossless LP and one through the lossy LP,
+   averaged), and a random forest trained on price error;
 3. solves a linear program over today's 24 hours, and for the lossy battery a mixed-integer
    program whenever the convex relaxation would charge and discharge in the same hour;
 4. clips the result hour by hour under the true dynamics, so the output is always feasible.
+
+Optional, off by default (`refit_days: 0` in `config.json`): refitting the models during an
+evaluation run (`ess/online.py`; the handout allows updating models from information the
+evaluator supplies). Each day's inputs are kept, and the next day's input carries that day's
+realized prices, so every day seen becomes a training row. Every `refit_days` new rows the
+nets and the forest are refitted on the latest `refit_window` days (training year + days
+seen), one step per day so no call runs long: net (lossless), net (lossy), forest.
 
 ## Layout
 
@@ -26,12 +33,14 @@ Each day the scheduler
 | `ess/data.py`, `ess/features.py` | evaluator-style inputs, normalisation, features |
 | `ess/mlp.py`, `ess/spo.py` | one-hidden-layer price model; SPO+ loss and its LP oracle |
 | `ess/forest.py` | random-forest price model |
+| `ess/online.py` | optional refitting of the models during an evaluation run |
 | `ess/optimize.py` | scheduling LP / MILP, solved with SciPy (HiGHS) |
-| `config.json` | seed, model settings |
+| `config.json` | seed, model settings, blend weights, refit interval and window |
 | `validate.py`, `train.py`, `local_evaluator.py` | walk-forward validation, final fit, evaluator loop |
 | `artifacts/` | fitted models the schedulers load |
 | `data/` | the released CSVs |
 | `docs/` | notes with the equations: data split, price forecast, scheduling and MILP, SPO+ |
+| `experiment_*.py` | exploratory experiments written against earlier versions; not used by the schedulers |
 
 `artifacts/` holds the two fitted-model files the schedulers load: `mlp.npz` (the two neural
 nets) and `forest.joblib`. They are tracked and `train.py` rewrites them. `results/oof/`
@@ -41,7 +50,7 @@ not tracked.
 Gradescope upload, with the files at the root of the zip:
 
 ```sh
-mkdir -p dist && git archive --format=zip -o dist/submission.zip HEAD -- . ':!docs' ':!.gitignore'
+mkdir -p dist && git archive --format=zip -o dist/submission.zip HEAD -- . ':!docs' ':!.gitignore' ':!experiment_*.py' ':!submission.zip'
 ```
 
 ## Setup and reproduction
@@ -54,10 +63,18 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 ```
 
 At run time the schedulers need `numpy`, `scipy` and, for the forest, `scikit-learn` and
-`joblib`; `pandas`, `torch` and `highspy` are used only by training, validation and the
-local evaluator. If one of the two methods cannot be loaded the forecast is the other one;
-if neither can be loaded it uses the 7-day mean of past prices. No network access, no files
-outside this folder.
+`joblib`; `torch` and `highspy` are used only to fit the nets, and `pandas` only by the local
+evaluator. If one of the two methods cannot be loaded the forecast is the other one; if
+neither can be loaded it uses the 7-day mean of past prices. A missing (NaN or infinite)
+input value is replaced by the same hour's mean over the other days of that input (for
+today's net-load forecast, over the past forecasts); only if a past-week input is missing
+entirely does the day fall back to the zero schedule. No network access, no files outside
+this folder.
+
+With refitting switched on, the state is kept in memory: one per battery, started from the
+fitted artifacts, and restarted from them whenever a call is not the day after the previous
+one (new run, skipped day, new process). A failed refit step keeps the model in use, and a
+step slower than 20 s turns refitting off for the rest of the run.
 
 Random seeds: the forest uses seed 0 (`config.json`); each neural net is the average of three
 networks initialised with seeds 0, 1, 2.
@@ -80,6 +97,22 @@ differences; a gap smaller than about twice the `±` could be chance.
 Evaluator loop on the training year (in-sample; tests plumbing and run time, not revenue):
 120,606.50 lossless and 108,835.10 lossy, about 10 to 20 ms per day against a limit of 30 s
 per day.
+
+Other experiments:
+
+* Blend weights. With the net's weight w (forest 1 - w), w = 0.7 gives 86,970 ± 63 lossless
+  and 78,512 ± 62 lossy on these days, `±` against the equal average (86,845 and 78,464). On
+  the four other validation splits of Note 1 it is higher in six of eight totals and lower in
+  two, never by more than about two standard errors, so the equal average is kept.
+* Refitting during a run, tested as it runs with an earlier three-method forecast: models
+  fitted on January-March, then April-December through the evaluator loop. Frozen models
+  earned 86,539 lossless and 78,209 lossy; with refitting every 14 days, 86,790 and 78,522.
+  The slowest call took 6.5 s against the 30 s limit. Starting from a full training year the
+  gain is likely smaller, and it is off by default.
+* Other net sizes, measured with w = 0.7 (`±` against 16 units, 86,970 and 78,512): 4 units
+  86,747 ± 95 and 78,437 ± 88; 8 units 86,905 ± 45 and 78,472 ± 47; 32 units 86,893 ± 65 and
+  78,408 ± 49. Deeper nets (2 x 16, 3 x 16, 2 x 32) also earned less than the single 16-unit
+  layer (2 x 16: 86,867 ± 85 and 78,441 ± 71).
 
 ## AI assistance
 

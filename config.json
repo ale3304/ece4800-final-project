@@ -1,5 +1,8 @@
 {
  "seed": 0,
  "mlp": {"hidden": 16, "epochs": 120, "lr": 0.01, "wd": 0.001, "seeds": 3},
- "forest": {"n_estimators": 200, "min_samples_leaf": 5, "max_features": 0.5}
+ "forest": {"n_estimators": 200, "min_samples_leaf": 5, "max_features": 0.5},
+ "blend": {"mlp": 0.5, "forest": 0.5},
+ "refit_days": 0,
+ "refit_window": 365
 }
