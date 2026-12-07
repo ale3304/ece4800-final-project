@@ -33,7 +33,7 @@ A model is fitted on $T_m$ and forecasts the days of $V_m$:
 \lamh_i=F(x_i;\theta_m)\quad\text{for } i\in V_m .
 \end{equation}
 Every forecast therefore comes from a model that saw only earlier days. January--March
-($90$ days) is always training data and is never validated. The validation set is
+($91$ days) is training data only and is never validated. The validation set is
 $V=\bigcup_m V_m$, $|V|=275$ days, April--December.
 \begin{center}
 \begin{tabular}{lrrrrrrrrr}
@@ -58,7 +58,8 @@ s_{i+1}=s_i^{\text{end}},
 \end{equation}
 where $s_i^{\text{end}}$ is the stored energy after playing $p_i$ from $s_i$ under the true
 dynamics, and the score is $R=\sum_{i\in V}r_i$. Every $p_i$ is checked for feasibility
-(\code{validate.py}, \code{simulate}).
+(\code{validate.py}, \code{simulate}). The loop is run once for each battery: lossless
+(efficiency $1$) and lossy (efficiency $0.95$, Note~3).
 
 \section{Comparing two methods}
 Two methods $A$ and $B$ are run on the same days, so their daily revenues are paired.
@@ -67,23 +68,90 @@ With $d_i=r_i^A-r_i^B$ and $D=|V|$,
 R^A-R^B=\sum_{i\in V}d_i,\qquad
 \operatorname{se}=\sqrt{D}\;\Bigl(\tfrac{1}{D-1}\sum_{i\in V}(d_i-\bar d)^2\Bigr)^{1/2}.
 \end{equation}
-A table entry $86{,}728\pm133$ is the total $R^A$ and this standard error against the
-reference row $B$. A gap below about $2\operatorname{se}$ could be chance. The formula
+A table entry $86{,}845\pm160$ is the total $R^A$ and this standard error against the
+reference row $B$. Here $A$ is the \emph{deployed forecast}, the one the submitted
+schedulers use: the plain average of a neural net and a random forest, where the neural
+net is itself the average of two nets, one trained through the scheduling problem of each
+battery (Notes~2 and~4). $B$ is the \emph{7-day mean}, the mean price of each hour over
+the past seven days (Note~2). The days are those of the walk-forward split and the battery
+is the lossless one. A gap below about $2\operatorname{se}$ could be chance. The formula
 treats days as independent; stored energy links neighbouring days, so it is approximate.
+
+\section{Other splits, used as checks}
+The walk-forward split is the only one that matches deployment (fit on the past, forecast
+the future), and it is the one used to choose models. It scores each day once, so a gap
+of a hundred dollars can come from a handful of days. Four more splits of the same year
+check that a change is not specific to one way of cutting it:
+\begin{itemize}
+\item \emph{Backward walk-forward.} For $m=9,8,\dots,1$ the days of month $m$ are forecast
+by a model fitted on the days after it, $T_m=\{\max V_m+8,\dots,N\}$. $274$ days,
+January--September.
+\item \emph{Blocked quarters.} Each quarter is forecast by a model fitted on the other
+three. $366$ days.
+\item \emph{Every third month.} Fold $k\in\{0,1,2\}$ holds out the months with
+$(m-1)\bmod3=k$. $366$ days.
+\item \emph{Every fourth week.} Fold $k\in\{0,1,2,3\}$ holds out the weeks with
+$\lfloor(i-1)/7\rfloor\bmod4=k$. $366$ days.
+\end{itemize}
+Training leaves out the day before each held-out block and the seven days after it (the
+lags of those days contain prices of the block); the weekly split leaves out one day on
+either side. Each split is scored as one closed loop over its validation days;
+$\pm$ is against the 7-day mean (Note~2) on the same split:
+\begin{center}
+\begin{tabular}{lrrrrr}
+\toprule
+ & & \multicolumn{2}{c}{7-day mean} & \multicolumn{2}{c}{deployed forecast}\\
+split & days & lossless & lossy & lossless & lossy\\
+\midrule
+walk-forward & 275 & 86{,}120 & 77{,}624 & $86{,}845\pm160$ & $78{,}464\pm172$\\
+backward walk-forward & 274 & 97{,}372 & 88{,}517 & $97{,}761\pm402$ & $89{,}403\pm370$\\
+blocked quarters & 366 & 118{,}689 & 106{,}286 & $119{,}634\pm195$ & $107{,}657\pm192$\\
+every third month & 366 & 118{,}689 & 106{,}286 & $119{,}613\pm197$ & $107{,}714\pm205$\\
+every fourth week & 366 & 118{,}689 & 106{,}286 & $119{,}379\pm218$ & $107{,}635\pm214$\\
+\bottomrule
+\end{tabular}
+\end{center}
+In the first three splits a model forecasts months of a kind it was not fitted on; in the
+last two, days from every season are in the training set, so an effect of the calendar
+can show there. The five splits reuse the same $366$ days and are not independent
+evidence: agreement across them is necessary, not sufficient.
+
+\section{How much is noise}
+\begin{itemize}
+\item \emph{Seeds.} A seed is the number that starts the random-number generator of a
+fit. It sets the initial weights of a net (Note~4) and, for the forest, which rows each
+tree is fitted on and which features are tried at each split (Note~2). Refitting the
+forest with five seeds ($0$ to $4$) and the two nets with six sets of three seeds
+($0$--$2$, $10$--$12$, \dots, $50$--$52$; each net is the mean of three networks, one per
+seed), nothing else changed, gives $30$ combinations of the deployed forecast. Their
+walk-forward totals lie between $86{,}696$ and $86{,}883$ (lossless) and between
+$78{,}371$ and $78{,}545$ (lossy). The submitted models use forest seed $0$ and net seeds
+$0$--$2$.
+\item \emph{Single days.} On 5~August the price is $293$ and $420$~\$/MWh in hours 19 and
+20 and at most $149$ in the other hours. On the walk-forward split all $30$ combinations
+sell in hours 19 and 20. On the backward split ($20$ combinations; four of the net seed
+sets were fitted there) $8$ forecast hour 21 above hour 19, by less than $3$~\$/MWh, and
+sell in hours 20 and 21 instead. They earn $1{,}258$ dollars on that day instead of
+$1{,}618$ (lossless) and $1{,}187$ instead of $1{,}511$ (lossy): one day costs more than
+the whole seed range above.
+\item \emph{The standard error} of the comparison of two methods: $160$ to $218$ dollars
+in the table above, except on the backward split. There the submitted seeds are among the
+eight that miss the evening of 5~August, and that one day raises the standard error from
+$179$ to $402$ (lossless) and from $175$ to $370$ (lossy).
+\end{itemize}
+A change is therefore judged on all five splits and over several seeds, and a gap below
+about $100$ dollars on one split is treated as noise.
 
 \section{Which data each number uses}
 \begin{itemize}
-\item \emph{Choosing models and settings:} walk-forward revenue $R$ on $V$.
-\item \emph{Submitted models:} refitted on all $N=366$ days (\code{train.py}).
-\item \emph{Error radius of the robust LP} (Note~3): the per-hour mean absolute
-out-of-fold error in units of the day's price scale $\sigma_i$ (Note~2),
-\begin{equation}
-\bar\delta_h=\frac{1}{|V|}\sum_{i\in V}\frac{|\lam_{i,h}-\lamh_{i,h}|}{\sigma_i},
-\qquad h=1,\dots,24 .
-\end{equation}
-In-sample errors would be far too small. When the robust LP is itself validated, fold $m$
-uses only the residuals of earlier folds, $\bigcup_{m'<m}V_{m'}$; April has none and
-borrows its own, which is slightly optimistic for that month.
+\item \emph{Choosing models and settings:} walk-forward revenue $R$ on $V$
+(\code{validate.py}: \code{walk\_forward} fits the two nets and the forest fold by fold,
+\code{blend} averages them, \code{simulate} runs the loop), checked on the other four
+splits. Those use the same models and the same \code{simulate} with the folds defined
+above; \code{validate.py} itself runs the walk-forward split only.
+\item \emph{Submitted models:} the two nets and the forest, refitted on all $N=366$ days
+with the settings of \code{config.json} (\code{train.py}, which writes
+\code{artifacts/mlp.npz} and \code{artifacts/forest.joblib}).
 \item \emph{Evaluator loop on the training year} (\code{local\_evaluator.py}): in-sample,
 used to test plumbing, feasibility and run time only.
 \end{itemize}

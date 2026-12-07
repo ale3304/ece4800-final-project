@@ -48,8 +48,8 @@ result obeys \eqref{eq:true}, and \eqref{eq:lp} allows everything \eqref{eq:true
 If $\lamh_t<0$ the opposite holds: the wasted energy is \emph{paid for}, so the LP overlaps
 charge and discharge as far as the power limits allow and returns a schedule that is not
 physically possible. This is the nonconvexity analysed by Al Taha and Bitar
-(arXiv:2403.14010). With the deployed forecast, 126 of the 275 validation days have a
-negative forecast price and on 117 of them the LP solution overlaps.
+(arXiv:2403.14010). With the deployed forecast, 100 of the 275 validation days have a
+negative forecast price and on 95 of them the LP solution overlaps.
 
 \section{The mixed-integer step}
 Add one binary per hour, $z_t=1$ meaning ``hour $t$ may charge'':
@@ -58,21 +58,26 @@ c_t\le\Pmax\,z_t,\qquad d_t\le-\Pmin\,(1-z_t),\qquad z_t\in\{0,1\},\qquad t=1,\d
 \label{eq:milp}
 \end{equation}
 Then $c_t d_t=0$ in every hour, so \eqref{eq:lp} with \eqref{eq:milp} \emph{is} the true
-problem: a mixed-integer linear program with 24 binaries. The code solves \eqref{eq:lp}
-first and adds \eqref{eq:milp} only if $\min\{c_t,d_t\}>10^{-6}$ for some $t$
-(\code{ess/optimize.py}, \code{solve\_schedule}; HiGHS through CVXPY). Lossy revenue on the
-validation days with the deployed forecast, $\pm$ against the first row:
+problem: a mixed-integer linear program with 24 binaries. For the lossy battery the code
+solves \eqref{eq:lp} first and adds \eqref{eq:milp} only if $\min\{c_t,d_t\}>10^{-6}$ for
+some $t$ (\code{ess/optimize.py}, \code{solve\_schedule}: SciPy's \code{linprog} with
+\code{method="highs"} for the LP, \code{scipy.optimize.milp} for the mixed-integer
+program). \code{milp} runs with its default options, so HiGHS stops the search once the
+schedule is proved to be within a relative gap of $10^{-4}$ of the optimum; on the 95 days
+above this leaves one schedule short of the optimum of $-\lamh\T p$, by $6\cdot10^{-5}$ of
+its value. Lossy revenue on the validation days with the deployed forecast, $\pm$ against
+the first row (in the second row an hour with $c_t=d_t$ may discharge):
 \begin{center}
 \begin{tabular}{lr}
 \toprule
-LP, then \eqref{eq:milp} when the LP overlaps (deployed) & 78{,}463\\
-LP, then fix each hour's direction to the sign of $c_t-d_t$ and solve the LP again & $77{,}944\pm89$\\
-LP only, overlap removed by the repair step & $77{,}589\pm112$\\
+LP, then \eqref{eq:milp} when the LP overlaps (deployed) & 78{,}464\\
+LP, then fix each hour's direction to the sign of $c_t-d_t$ and solve the LP again & $78{,}048\pm85$\\
+LP only, overlap removed by the repair step & $77{,}799\pm101$\\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\section{Robust term}
+\section{Robust term: tested, not used}
 The forecast is wrong by $e=\lam-\lamh$. Guarding against every error in the box
 $|e_t|\le\delta_t$ gives a max--min problem whose inner minimum has a closed form:
 \begin{equation}
@@ -83,22 +88,75 @@ $|e_t|\le\delta_t$ gives a max--min problem whose inner minimum has a closed for
 So the robust problem is \eqref{eq:lp} with objective $-(\lamh+\delta)\T c+(\lamh-\delta)\T d$:
 the battery buys at $\lamh_t+\delta_t$ and sells at $\lamh_t-\delta_t$, and an hour is traded
 only if its price advantage exceeds that spread. It is still a linear program. The radius
-is $\delta_t=\kappa\,\sigma_i\,\bar\delta_t$ with $\sigma_i$ the day's price scale (Note~2)
-and $\bar\delta_t$ the per-hour out-of-fold error (Note~1). Deployed: $\kappa=0.1$ for the
-lossless battery and $\kappa=0$ (plain LP) for the lossy one. Lossless walk-forward revenue
-is $86{,}698$ with the plain LP and $86{,}728\pm79$ with $\kappa=0.1$, so the robust term is
-not a measurable gain on these days.
+tested is $\delta_t=\kappa\,\sigma_i\,\bar\delta_t$, with $\sigma_i$ the day's price scale
+(Note~2) and $\bar\delta_t$ the mean absolute forecast error of hour $t$ in units of
+$\sigma_i$,
+\begin{equation}
+\bar\delta_t=\frac{1}{|U|}\sum_{i\in U}\frac{|\lam_{i,t}-\lamh_{i,t}|}{\sigma_i},
+\qquad t=1,\dots,24,
+\end{equation}
+over a set $U$ of days that were forecast out of fold and are not in the fold being
+scored (walk-forward: the earlier folds; April has none and borrows its own). Revenue with
+the deployed forecast on the five splits of Note~1, $\pm$ against the $\kappa=0$ row of the
+same column.
+
+\smallskip\noindent Lossless:
+\begin{center}
+\begin{tabular}{lrrrrr}
+\toprule
+$\kappa$ & walk-forward & backward & quarters & third month & fourth week\\
+\midrule
+0 (plain LP) & 86{,}845 & 97{,}761 & 119{,}634 & 119{,}613 & 119{,}379\\
+0.05 & $86{,}851\pm35$ & $97{,}868\pm69$ & $119{,}590\pm66$ & $119{,}644\pm63$ & $119{,}524\pm81$\\
+0.1 & $86{,}726\pm62$ & $97{,}684\pm92$ & $119{,}481\pm88$ & $119{,}558\pm71$ & $119{,}482\pm97$\\
+0.2 & $86{,}339\pm96$ & $96{,}896\pm151$ & $118{,}752\pm133$ & $118{,}818\pm121$ & $118{,}863\pm155$\\
+0.3 & $85{,}732\pm127$ & $95{,}957\pm190$ & $117{,}650\pm193$ & $118{,}014\pm172$ & $117{,}915\pm190$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Lossy:
+\begin{center}
+\begin{tabular}{lrrrrr}
+\toprule
+$\kappa$ & walk-forward & backward & quarters & third month & fourth week\\
+\midrule
+0 (plain LP) & 78{,}464 & 89{,}403 & 107{,}657 & 107{,}714 & 107{,}635\\
+0.05 & $78{,}369\pm53$ & $89{,}356\pm88$ & $107{,}597\pm70$ & $107{,}568\pm72$ & $107{,}649\pm68$\\
+0.1 & $78{,}170\pm70$ & $89{,}064\pm119$ & $107{,}293\pm98$ & $107{,}261\pm97$ & $107{,}276\pm111$\\
+0.2 & $77{,}500\pm155$ & $88{,}186\pm181$ & $106{,}313\pm180$ & $106{,}458\pm169$ & $106{,}558\pm171$\\
+0.3 & $77{,}038\pm176$ & $87{,}366\pm243$ & $105{,}575\pm245$ & $105{,}679\pm217$ & $105{,}745\pm224$\\
+\bottomrule
+\end{tabular}
+\end{center}
+For the lossless battery, $\kappa=0.05$ and $0.1$ are within two standard errors of the
+plain LP in every split, above it in some and below it in others: no measurable gain. From
+$\kappa=0.2$ the total is lower in all five splits, by $3.3$ to $6.7$ standard errors, and
+at $\kappa=0.3$ by $1.2$ to $1.8\%$ of revenue. For the lossy battery, which already trades
+only when the price gap covers the losses, the total is lower in all five splits from
+$\kappa=0.1$ on: by $2.8$ to $4.7$ standard errors at $0.1$ and by $1.8$ to $2.3\%$ of
+revenue at $0.3$. The robust term never helps measurably and costs revenue once the radius
+is large, so the deployed scheduler is the plain LP for both batteries.
 
 \section{Repair: feasibility under the true dynamics}
 Whatever the solver returns is passed hour by hour through the true dynamics with a
 margin $\varepsilon=10^{-6}$ inside every bound:
 \begin{equation}
-p_t\leftarrow\min\bigl\{\max\{p_t,\ \ell_t\},\ u_t\bigr\},\qquad
-u_t=\min\Bigl\{\Pmax-\varepsilon,\ \tfrac{\Smax-\varepsilon-s_t}{\eta}\Bigr\},\quad
-\ell_t=\max\bigl\{\Pmin+\varepsilon,\ -\eta\,(s_t-\varepsilon)\bigr\},
+\begin{gathered}
+p_t\leftarrow\min\bigl\{\max\{p_t,\ \ell_t\},\ u_t\bigr\},\\
+u_t=\min\Bigl\{\Pmax-\varepsilon,\ \max\Bigl\{0,\ \tfrac{\Smax-\varepsilon-s_t}{\eta}\Bigr\}\Bigr\},\qquad
+\ell_t=\max\bigl\{\Pmin+\varepsilon,\ \min\{0,\ -\eta\,(s_t-\varepsilon)\}\bigr\},
+\end{gathered}
 \end{equation}
-then $s_{t+1}=s_t+\phi(p_t)$. Since $\ell_t\le0\le u_t$ the output satisfies \eqref{eq:true}
-for any input and any $s_1\in[0,\Smax]$ (\code{ess/battery.py}, \code{repair}). If CVXPY
-fails, the same LP and MILP are solved with SciPy (\code{ess/fallback\_lp.py}); if that
-fails too the schedule is all zeros, which is always feasible.
+then $s_{t+1}=s_t+\phi(p_t)$. Since $\ell_t\le0\le u_t$ the interval is never empty; a
+charge $p_t>0$ ends at $s_{t+1}\le\Smax-\varepsilon$ and a discharge $p_t<0$ at
+$s_{t+1}\ge\varepsilon$. So the output satisfies \eqref{eq:true} for any input and any
+$s_1\in[0,\Smax]$ (\code{ess/battery.py}, \code{repair}; non-finite entries of the input
+are set to zero first). \code{solve\_schedule} ends with this step. It raises if
+\code{linprog} does not return an optimal solution; if \code{milp} does not, the LP's
+$(c,d)$ is kept. In \code{ess/runtime.py}, \code{schedule} clips $s_1$ to $[0,\Smax]$,
+repairs the schedule once more and checks it with \code{is\_feasible} at zero tolerance;
+if the forecast or the solver raises, or the check fails, it returns the zero schedule,
+which is always feasible. The evaluator loop on the training year
+(\code{local\_evaluator.py}, in-sample) finds every day feasible and returns
+$120{,}606.50$ (lossless) and $108{,}835.10$ (lossy).
 \end{document}

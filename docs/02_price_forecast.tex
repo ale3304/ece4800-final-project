@@ -12,6 +12,9 @@ p_i=\argmax_{p\in\cP(s_i)}\ -\lamh_i\T p ,\qquad \lamh_i=F(x_i;\theta).
 \end{equation}
 This note is about $F$. Only the argmax matters, so what the forecast must get right is
 the \emph{shape} of the day (which hours are cheap, which are dear), not its level.
+$F$ is the plain average of two methods: the mean of the past week corrected by a small
+neural net, and a random forest. The same forecast is used for the lossless and the lossy
+battery.
 
 \section{Normalisation}
 Prices and net load are expressed relative to the trailing week, so a model learns how
@@ -33,16 +36,44 @@ y_{i,h}=\frac{\lam_{i,h}-m_i}{\sigma_i},\qquad
 \]
 On the training year $\sigma_i$ ranges from $6.9$ to $58.8$~\$/MWh (\code{ess/features.py}).
 
-\section{Linear model}
-The baseline is the 7-day mean profile,
-$\bar y_{i,h}=\tfrac17\sum_{k=1}^{7}\tilde\Lambda_{i,h,k}$. The model corrects it linearly:
+\section{The base: the 7-day mean}
+The base is the mean of each hour over the past seven days, in normalised units:
 \begin{equation}
-\hat y_{i,h}=\bar y_{i,h}+\tilde z_{i,h}\T w+b_h,\qquad
-\lamh_{i,h}=m_i+\sigma_i\,\hat y_{i,h},\qquad w\in\R^{15},\ b\in\R^{24}. \label{eq:model}
+\bar y_{i,h}=\tfrac17\sum_{k=1}^{7}\tilde\Lambda_{i,h,k},\qquad h=1,\dots,24. \label{eq:base}
 \end{equation}
-The slope $w$ is shared by the 24 hours and $b$ is a per-hour offset: 39 numbers in all.
-With $w=0$, $b=0$ the model \emph{is} the baseline. The features $z_{i,h}\in\R^{15}$ of
-hour $h$ (indices in $h$ are cyclic, $\bar F_{i,h}=\tfrac17\sum_k\tilde F_{i,h,k}$):
+In dollars, $m_i+\sigma_i\,\bar y_{i,h}$ is the mean price of hour $h$ on days $i-1,\dots,i-7$.
+It needs no training; as a forecast on its own it is the ``7-day mean'', the reference row
+of the tables.
+
+The base keeps one number per hour and is not smoothed over the day. To test this, fit
+each day a polynomial of degree $d$ in the hour to the 24 values
+$\bar y_{i,1},\dots,\bar y_{i,24}$ by least squares and schedule on the polynomial, with
+nothing trained. Walk-forward revenue (Note~1), $\pm$ against the last row:
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+degree $d$ & lossless & lossy\\
+\midrule
+4 & $66{,}398\pm1{,}599$ & $59{,}328\pm1{,}511$\\
+8 & $74{,}796\pm1{,}171$ & $67{,}165\pm1{,}049$\\
+12 & $80{,}514\pm603$ & $72{,}853\pm514$\\
+16 & $83{,}532\pm318$ & $75{,}286\pm318$\\
+20 & $85{,}645\pm106$ & $77{,}100\pm113$\\
+23 (the 24 means themselves; reference) & 86{,}120 & 77{,}624\\
+\bottomrule
+\end{tabular}
+\end{center}
+Revenue rises with every step in the degree. The polynomial of degree 20 differs from the
+24 means by $0.55$~\$/MWh (root mean square) and has nearly the same price error ($8.92$
+against $8.91$~\$/MWh, mean absolute), and it still earns less by more than four standard
+errors.
+The schedule is set by which hours are the cheapest and the dearest of the day, so
+differences between neighbouring hours decide it, and a smooth curve removes them.
+
+\section{The net correction}
+The first method adds to the base a correction computed hour by hour from the inputs
+$z_{i,h}\in\R^{15}$ of hour $h$ (indices in $h$ are cyclic,
+$\bar F_{i,h}=\tfrac17\sum_k\tilde F_{i,h,k}$):
 \begin{center}
 \begin{tabular}{ll}
 \toprule
@@ -57,50 +88,165 @@ $\operatorname{mean}_h\tilde\Lambda_{i,h,1}$,\ \ $\max_h\tilde f_{i,h}-\min_h\ti
 \bottomrule
 \end{tabular}
 \end{center}
-$\tilde z=(z-\mu)/s$ standardises each feature with the mean and standard deviation of the
-training rows.
-
-\section{Training for accuracy}
-Trained for price accuracy, the model solves a ridge-type least-squares problem,
+The hour of day is added as four harmonics, with $\omega_h=2\pi(h-1)/24$:
+\[
+u_{i,h}=\bigl(z_{i,h},\ \sin\omega_h,\ \cos\omega_h,\ \sin2\omega_h,\ \cos2\omega_h\bigr)\in\R^{19},
+\qquad \tilde u=(u-\mu)/s ,
+\]
+where $\mu$ and $s$ are the mean and standard deviation of each input over the training
+rows. The correction is a neural net with one hidden layer of 16 $\tanh$ units, the same
+for the 24 hours, plus an offset $b_h$ per hour:
 \begin{equation}
-\min_{w,b}\ \frac{1}{24N}\sum_{i=1}^{N}\sum_{h=1}^{24}\bigl(\hat y_{i,h}-y_{i,h}\bigr)^2
-+\rho\bigl(\|w\|_2^2+\|b\|_2^2\bigr),\qquad \rho=10^{-3}, \label{eq:mse}
+\hat y_{i,h}=\bar y_{i,h}+v\T\tanh\bigl(A\tilde u_{i,h}+a\bigr)+v_0+b_h,\qquad
+\lamh_{i,h}=m_i+\sigma_i\,\hat y_{i,h}, \label{eq:net}
 \end{equation}
-which is convex in $(w,b)$ because $\hat y$ is affine in them. It is minimised by
-full-batch Adam from $w=0$, $b=0$ (step $0.01$, cosine decay), so there is no randomness
-(\code{ess/linear.py}, \code{loss="mse"}). Note~4 replaces the loss in \eqref{eq:mse} by one
-built from the scheduling problem and keeps model \eqref{eq:model} unchanged.
+with $A\in\R^{16\times19}$, $a,v\in\R^{16}$, $v_0\in\R$, $b\in\R^{24}$:
+$304+16+16+1+24=361$ numbers. The hour is one of the inputs, so the effect of a price or
+net-load term can change over the day and with the level of the other terms. With $v=0$,
+$v_0=0$, $b=0$ the model \emph{is} the base, and training starts there.
 
-\section{Random forest and the blend}
-A random forest is fitted on pooled rows $(i,h)$ with target $y_{i,h}$ and 21 columns: the
-hour, the weekday, the net-load forecast at hours $h-1,h,h+1$ and its gaps to yesterday's
-forecast and to the weekly mean, the price of hour $h$ on days $i-1$, $i-2$, $i-7$ and its
-weekly mean, day-level summaries, $\sigma_i$, and one constant placeholder. Settings: 200 trees, at least 5 samples per leaf,
-half of the features tried at each split, seed 0 (\code{ess/forest.py}). The deployed
-forecast is the plain average of three methods: the linear model and the neural net of
-Note~4, each as a pair trained through the lossless and the lossy LP, and the forest:
+The net is trained for the schedule, not for price accuracy: its parameters minimise the
+SPO+ loss of Note~4, an upper bound on the revenue that the plan made from $\lamh_i$
+loses against the plan made from the true prices $\lam_i$. Training is 120 full-batch Adam
+steps (step $0.01$ with cosine decay, weight decay $10^{-3}$). The loss needs a feasible
+set, so two nets are trained, one through the lossless LP and one through the LP
+relaxation of the lossy problem (Note~3). The result depends on the random initial
+$A$ and $a$, so each net is the mean of three networks (seeds 0, 1, 2). The method's
+forecast is the mean of the two nets,
 \begin{equation}
-\lamh_i=\tfrac13\Bigl(\tfrac12\bigl(\lamh_i^{\text{lin, lossless}}+\lamh_i^{\text{lin, lossy}}\bigr)
-+\tfrac12\bigl(\lamh_i^{\text{net, lossless}}+\lamh_i^{\text{net, lossy}}\bigr)
-+\lamh_i^{\text{forest}}\Bigr).
+\lamh_i^{\text{net}}=\tfrac12\bigl(\lamh_i^{\text{net, lossless}}+\lamh_i^{\text{net, lossy}}\bigr),
+\label{eq:pair}
+\end{equation}
+six networks and $6\cdot361=2{,}166$ numbers in all (\code{ess/mlp.py}; \code{local\_features}
+in \code{ess/features.py}; settings in \code{config.json}).
+
+\section{Random forest}
+The second method predicts the normalised price directly, without the base. A random
+forest is fitted on pooled rows $(i,h)$ with target $y_{i,h}$ and 21 columns: the
+hour, the weekday, the net-load forecast at hours $h-1,h,h+1$ and its gaps to yesterday's
+forecast and to the weekly mean, yesterday's forecast error at hour $h$, the price of hour
+$h$ on days $i-1$, $i-2$, $i-7$ and its weekly mean, seven day-level summaries (mean,
+minimum and maximum over the day of today's net-load forecast and of yesterday's prices,
+and the mean gap to yesterday's forecast), $\sigma_i$, and one constant placeholder. It is
+trained on the squared error of $y$, with no reference to the schedule. Each tree is
+piecewise constant in the columns and a prediction is an average of training targets, so
+$\hat y^{\text{forest}}_{i,h}$ stays inside the range of $y$ seen in training. Settings:
+200 trees, at least 5 samples per leaf, half of the columns tried at each split, seed 0
+(\code{ess/forest.py}; \code{hour\_features} in \code{ess/features.py}; \code{config.json}).
+The forecast is $\lamh^{\text{forest}}_{i,h}=m_i+\sigma_i\,\hat y^{\text{forest}}_{i,h}$.
+
+\section{The deployed forecast}
+The deployed forecast is the plain average of the two methods; the two nets count as one
+method (\code{validate.py}, \code{blend}):
+\begin{equation}
+\lamh_i=\tfrac12\bigl(\lamh_i^{\text{net}}+\lamh_i^{\text{forest}}\bigr)
+=\tfrac12\Bigl(\tfrac12\bigl(\lamh_i^{\text{net, lossless}}+\lamh_i^{\text{net, lossy}}\bigr)
++\lamh_i^{\text{forest}}\Bigr). \label{eq:avg}
 \end{equation}
 Note~4 gives the reasons for averaging and for equal weights.
 
+\emph{At run time} (\code{ess/runtime.py}, \code{forecast}). \code{train.py} fits both
+methods on all $366$ days and stores the nets in \code{artifacts/mlp.npz} and the forest in
+\code{artifacts/forest.joblib}. The two files are loaded separately. A method is left out
+if its file cannot be loaded or its prediction raises an error (each with a warning), or
+if one of its 24 prices is not finite; the forecast is then the other method alone. If
+neither is left the forecast is the 7-day mean in dollars, which needs only the day's
+inputs. A forecast is therefore always returned; scheduling and repair are in Note~3.
+
 \section{What it earns}
-Walk-forward revenue (Note~1), plain LP, $\pm$ against the first row:
+Walk-forward revenue (Note~1), $\pm$ against the first row:
 \begin{center}
 \begin{tabular}{lrrr}
 \toprule
 forecast & price error & lossless & lossy\\
 \midrule
 7-day mean $\bar y$ (reference, no training) & 8.91 & 86{,}120 & 77{,}624\\
-linear model trained on \eqref{eq:mse}, 300 epochs & 5.64 & $86{,}501\pm174$ & $77{,}996\pm179$\\
+net \eqref{eq:net} trained through the lossless LP & 15.59 & $86{,}774\pm150$ & $78{,}132\pm157$\\
+net \eqref{eq:net} trained through the lossy LP & 12.66 & $86{,}832\pm162$ & $78{,}389\pm171$\\
 random forest & 5.54 & $85{,}928\pm329$ & $77{,}583\pm334$\\
-average of the three methods (Note~4) & 8.32 & $86{,}784\pm134$ & $78{,}462\pm150$\\
+average of the two methods \eqref{eq:avg} (deployed) & 8.61 & $86{,}845\pm160$ & $78{,}464\pm172$\\
 \bottomrule
 \end{tabular}
 \end{center}
-Price error is the mean absolute out-of-fold error in \$/MWh.
-The forest has the lowest price error and earns no more than the untrained baseline:
-accuracy and revenue are different objectives, which is the reason for Note~4.
+Price error is the mean absolute error in \$/MWh over the $275\times24$ walk-forward
+hours, each forecast by a model fitted on earlier days only.
+The forest has the lowest price error and earns no more than the untrained base. The nets
+have the highest price error and earn more than the base, by more than three standard
+errors. Accuracy and revenue are different objectives, which is the reason for Note~4.
+
+The price error of the nets is large because their loss does not tie them to the level
+or the spread of the prices. Within a day the forecasts of the two nets have $1.61$ and
+$1.47$ times the standard deviation of the true prices (median over the walk-forward
+days; forest $1.01$). Dividing each day's deviations from its own mean by that factor and
+moving the day's mean to that of the base brings their price error to $8.80$ and $8.71$
+and leaves their lossless revenue unchanged ($86{,}774$ and $86{,}832$).
+
+\section{What is left}
+A scheduler that knew each day's prices would earn more. The table gives revenue as a
+percentage of that, for one-day plans from an empty battery (for the lossy battery, plans
+of the LP relaxation of Note~3) on the $366$ days of the blocked-quarter split (Note~1);
+with known prices the total is $122{,}592$ (lossless) and $113{,}532$ (lossy).
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+ & \multicolumn{2}{c}{lossless} & \multicolumn{2}{c}{lossy}\\
+days & 7-day mean & deployed & 7-day mean & deployed\\
+\midrule
+all & 96.6 & 97.4 & 95.8 & 97.2\\
+\midrule
+Sunday & 95.6 & 97.5 & 93.4 & 97.5\\
+Monday & 96.2 & 97.3 & 95.7 & 97.3\\
+Tuesday & 97.0 & 97.5 & 96.3 & 97.3\\
+Wednesday & 96.7 & 97.2 & 96.4 & 97.0\\
+Thursday & 97.5 & 97.9 & 96.9 & 97.8\\
+Friday & 97.2 & 97.6 & 96.5 & 97.3\\
+Saturday & 95.9 & 96.7 & 94.9 & 96.5\\
+\midrule
+winter (Dec--Feb) & 97.8 & 97.8 & 95.0 & 97.1\\
+spring (Mar--May) & 96.4 & 97.6 & 96.3 & 97.7\\
+summer (Jun--Aug) & 95.9 & 96.8 & 95.8 & 96.9\\
+fall (Sep--Nov) & 96.7 & 97.4 & 95.7 & 97.1\\
+\bottomrule
+\end{tabular}
+\end{center}
+The deployed forecast keeps between $96.5\%$ and $97.9\%$ in every row; what is left is
+$6$ to $11$ dollars per day in every group. The 7-day mean is weakest at weekends, because
+it averages five weekdays and two weekend days, and Sunday is where the trained methods
+add most. No weekday or season is handled badly, so a model with weights that depend on
+the calendar has little to recover.
+
+\emph{Spike days.} Fit, month by month, a straight line of the price on the net-load
+forecast (least squares over the hours of the month). An hour is a \emph{spike hour} if
+its price is more than three robust standard deviations above the line, where the robust
+standard deviation is $1.4826$ times the median absolute deviation of the year's
+residuals, $8.2$~\$/MWh. A \emph{spike day} is a day with a spike hour. There are 32: 28
+between July and October and 4 on 13--16 January. The next table gives revenue in
+dollars on each group of days, for the blocked-quarter forecasts run as one closed loop
+over the year (Note~1); $\pm$ against the 7-day mean on the same days:
+\begin{center}
+\begin{tabular}{lrrrr}
+\toprule
+ & 28 spike days, & 4 spike days, & 334 other & all 366\\
+forecast & July--October & 13--16 January & days & days\\
+\midrule
+\multicolumn{5}{l}{\emph{lossless}}\\
+known prices & $22{,}469\pm93$ & $3{,}513\pm22$ & $96{,}838\pm231$ & $122{,}821\pm253$\\
+7-day mean (reference) & 21{,}960 & 3{,}427 & 93{,}302 & 118{,}689\\
+deployed & $22{,}117\pm56$ & $3{,}430\pm62$ & $94{,}088\pm178$ & $119{,}634\pm195$\\
+\midrule
+\multicolumn{5}{l}{\emph{lossy}}\\
+known prices & $20{,}690\pm83$ & $2{,}914\pm51$ & $87{,}389\pm230$ & $110{,}993\pm252$\\
+7-day mean (reference) & 20{,}278 & 2{,}770 & 83{,}238 & 106{,}286\\
+deployed & $20{,}369\pm55$ & $2{,}801\pm40$ & $84{,}487\pm181$ & $107{,}657\pm192$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Here stored energy is carried from day to day and the lossy plans obey the true dynamics,
+so the known-price totals differ from those of the table above. The spike days are not
+where the revenue is left: on the 28 July--October days the deployed forecast earns
+$98.4\%$ of the known-price revenue for both batteries, against $97.2\%$ (lossless) and
+$96.7\%$ (lossy) on the 334 other days. Of the revenue left over the year, $86\%$
+(lossless) and $87\%$ (lossy) is on the other days, $8$ to $9$ dollars per day. The four
+January days leave the most per day ($21$ and $28$ dollars), and there the deployed
+forecast is within one standard error of the 7-day mean.
 \end{document}

@@ -1,8 +1,10 @@
 # Features from the raw inputs, scaled by the level and spread of the trailing 7-day window.
 import numpy as np
+
 from .data import SL_CAL, SL_FC, SL_PAST_FC, SL_PAST_NL, SL_PAST_PR
 
 MIN_PRICE_SCALE = 1.0   # $/MWh
+MIN_LOAD_SCALE = 500.0  # MW
 
 
 def split_raw(X):
@@ -24,10 +26,10 @@ def scales(X):
 # per-day mean and spread of the past week's net-load forecasts
 def _net_load_scale(r):
     flat = r["pfc"].reshape(len(r["fc"]), -1)
-    return flat.mean(1), np.maximum(flat.std(1), 500.0)
+    return flat.mean(1), np.maximum(flat.std(1), MIN_LOAD_SCALE)
 
 
-# linear model: n x 24 x 15 (7 lagged prices, 5 net-load terms, 3 day summaries)
+# net: n x 24 x 15 (7 lagged prices, 5 net-load terms, 3 day summaries)
 def local_features(X):
     r = split_raw(X)
     pc, ps = scales(X)
@@ -58,7 +60,7 @@ def hour_features(X):
     for h in range(24):
         hm, hp = (h - 1) % 24, (h + 1) % 24
         rows.append(np.column_stack([
-            np.full(n, h), np.zeros(n), (wd - 1) % 7,          # hour, horizon (0 = today), weekday
+            np.full(n, h), np.zeros(n), (wd - 1) % 7,          # hour, unused zero column, weekday
             fc[:, h], fc[:, hm], fc[:, hp], fc[:, h] - yfc[:, h], fc[:, h] - fm[:, h],
             ynl[:, h] - yfc[:, h],
             ypr[:, h], p2[:, h], p7[:, h], pm[:, h],

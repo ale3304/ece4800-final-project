@@ -1,60 +1,47 @@
-# Daily schedule for a price forecast lam: LP in charge c and discharge d (p = c - d), via CVXPY.
-# delta adds the box-robust term delta^T (c + d). Lossy: if c and d overlap in an hour the
-# relaxation is not exact and the problem is re-solved with one binary per hour (MILP).
+# Daily schedule for a price forecast lam: LP in charge c, discharge d (p = c - d) and stored
+# energy s, solved with SciPy (HiGHS). Lossy: if c and d overlap in an hour the relaxation is
+# not exact and the problem is re-solved with one binary per hour (MILP).
 import numpy as np
-import cvxpy as cp
+from scipy import sparse
+from scipy.optimize import linprog, milp, LinearConstraint, Bounds
 
 from .battery import T, S_MAX, P_MIN, P_MAX, eta, repair
 
-_CACHE = {}
 _SIMUL_TOL = 1e-6
 
 
-# built once per (lossy, box, integer), re-solved with new numbers
-class _Problem:
-    def __init__(self, lossy, box, integer):
-        e = eta(lossy)
-        self.lam = cp.Parameter(T)
-        self.s0 = cp.Parameter(nonneg=True)
-        self.delta = cp.Parameter(T, nonneg=True) if box else None
-        c = cp.Variable(T, nonneg=True)
-        d = cp.Variable(T, nonneg=True)
-        s = cp.Variable(T + 1)
-        cons = [s[0] == self.s0, s[1:] == s[:-1] + e * c - d / e, s >= 0, s <= S_MAX,
-                c <= P_MAX, d <= -P_MIN]
-        if integer:
-            z = cp.Variable(T, boolean=True)
-            cons += [c <= P_MAX * z, d <= -P_MIN * (1 - z)]
-        obj = -self.lam @ (c - d)
-        if box:
-            obj = obj - self.delta @ (c + d)
-        self.c, self.d = c, d
-        self.prob = cp.Problem(cp.Maximize(obj), cons)
-
-    def solve(self, lam, s0, delta):
-        self.lam.value = lam
-        self.s0.value = float(min(max(s0, 0.0), S_MAX))
-        if self.delta is not None:
-            self.delta.value = delta
-        self.prob.solve(solver=cp.HIGHS)
-        if self.c.value is None:
-            raise RuntimeError(f"solver status {self.prob.status}")
-        return np.maximum(self.c.value, 0.0), np.maximum(self.d.value, 0.0)
+# rows s_{t+1} - s_t - e*c_t + d_t/e = 0 over the columns [c (T), d (T), s_2..s_{T+1}]
+def dynamics(e):
+    A = sparse.lil_matrix((T, 3 * T))
+    for t in range(T):
+        A[t, t], A[t, T + t], A[t, 2 * T + t] = -e, 1.0 / e, 1.0
+        if t > 0:
+            A[t, 2 * T + t - 1] = -1.0
+    return A.tocsr()
 
 
-def _get(lossy, box, integer):
-    key = (bool(lossy), box, integer)
-    if key not in _CACHE:
-        _CACHE[key] = _Problem(*key)
-    return _CACHE[key]
-
-
-# net schedule p (24,), feasible under the true dynamics; delta=None is the plain LP
-def solve_schedule(lam, s0, lossy=False, delta=None):
+# net schedule p (24,), feasible under the true dynamics
+def solve_schedule(lam, s0, lossy=False):
     lam = np.asarray(lam, dtype=float).ravel()
-    box = delta is not None
-    delta = None if delta is None else np.asarray(delta, dtype=float).ravel()
-    c, d = _get(lossy, box, False).solve(lam, s0, delta)
-    if lossy and np.any(np.minimum(c, d) > _SIMUL_TOL):       # relaxation not exact: MILP
-        c, d = _get(lossy, box, True).solve(lam, s0, delta)
+    s0 = float(min(max(s0, 0.0), S_MAX))
+    cost = np.concatenate([lam, -lam, np.zeros(T)])
+    A = dynamics(eta(lossy))
+    b = np.zeros(T)
+    b[0] = s0
+    ub = np.concatenate([np.full(T, P_MAX), np.full(T, -P_MIN), np.full(T, S_MAX)])
+    res = linprog(cost, A_eq=A, b_eq=b, bounds=list(zip(np.zeros(3 * T), ub)), method="highs")
+    if res.status != 0:
+        raise RuntimeError(res.message)
+    c, d = res.x[:T], res.x[T:2 * T]
+    if lossy and np.any(np.minimum(c, d) > _SIMUL_TOL):
+        # binaries z_t: c_t <= P_MAX z_t, d_t <= -P_MIN (1 - z_t)
+        I, O = sparse.identity(T, format="csr"), sparse.csr_matrix((T, T))
+        cons = [LinearConstraint(sparse.hstack([A, O]).tocsr(), b, b),
+                LinearConstraint(sparse.hstack([I, O, O, -P_MAX * I]), -np.inf, 0.0),
+                LinearConstraint(sparse.hstack([O, I, O, -P_MIN * I]), -np.inf, -P_MIN)]
+        r2 = milp(np.concatenate([cost, np.zeros(T)]), constraints=cons,
+                  integrality=np.concatenate([np.zeros(3 * T), np.ones(T)]),
+                  bounds=Bounds(np.zeros(4 * T), np.concatenate([ub, np.ones(T)])))
+        if r2.status == 0 and r2.x is not None:
+            c, d = r2.x[:T], r2.x[T:2 * T]
     return repair(c - d, s0, lossy)

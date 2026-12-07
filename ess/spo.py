@@ -1,16 +1,15 @@
 # SPO+ loss (Elmachtoub & Grigas 2022) for the scheduling LP p*(c) = argmin_{p in P} c^T p.
 # Subgradient in the forecast c_hat: 2 * (p*(c) - p*(2 c_hat - c)), one LP solve per day.
 import numpy as np
-import scipy.sparse as sp
 
 from .battery import T, S_MAX, P_MIN, P_MAX, eta
+from .optimize import dynamics
 
 
 # p*(c) for many cost vectors: one HiGHS model, only costs and initial energy change
 class LPOracle:
     def __init__(self, lossy):
         import highspy
-        e = eta(lossy)
         self.h = h = highspy.Highs()
         h.setOptionValue("output_flag", False)
         lp = highspy.HighsLp()
@@ -18,14 +17,7 @@ class LPOracle:
         lp.col_cost_ = np.zeros(3 * T)
         lp.col_lower_ = np.zeros(3 * T)
         lp.col_upper_ = np.concatenate([np.full(T, P_MAX), np.full(T, -P_MIN), np.full(T, S_MAX)])
-        rows, cols, vals = [], [], []
-        for t in range(T):                              # s_{t+1} - s_t - e*c_t + d_t/e = 0
-            rows += [t, t, t]
-            cols += [t, T + t, 2 * T + t]
-            vals += [-e, 1.0 / e, 1.0]
-            if t > 0:
-                rows.append(t); cols.append(2 * T + t - 1); vals.append(-1.0)
-        A = sp.csc_matrix((vals, (rows, cols)), shape=(T, 3 * T))
+        A = dynamics(eta(lossy)).tocsc()
         lp.a_matrix_.format_ = highspy.MatrixFormat.kColwise
         lp.a_matrix_.start_, lp.a_matrix_.index_, lp.a_matrix_.value_ = A.indptr, A.indices, A.data
         lp.row_lower_ = np.zeros(T)

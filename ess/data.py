@@ -6,8 +6,8 @@ import numpy as np
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(ROOT, "data")
+ART_DIR = os.path.join(ROOT, "artifacts")
 LAGS = 7
-RAW_DIM = 3 + 24 + 3 * LAGS * 24
 
 # slices into the raw vector
 SL_CAL = slice(0, 3)
@@ -22,7 +22,7 @@ def load_config():
         return json.load(f)
 
 
-def _to_days(df):
+def to_days(df):
     n = len(df) // 24
     assert len(df) == n * 24 and (df["hour"].values.reshape(n, 24) == np.arange(1, 25)).all()
     g = lambda c: df[c].values.reshape(n, 24).astype(float)
@@ -37,13 +37,11 @@ def _to_days(df):
 
 
 # 7 days of history + the training year, as per-day arrays
-def load_days(data_dir=DATA_DIR):
+def load_days():
     import pandas as pd     # training only; the schedulers must import without it
-    hist = _to_days(pd.read_csv(os.path.join(data_dir, "initial_history.csv")))
-    train = _to_days(pd.read_csv(os.path.join(data_dir, "training_data.csv")))
-    days = {k: np.concatenate([hist[k], train[k]]) for k in train}
-    days["n_hist"] = len(hist["month"])
-    return days
+    hist = to_days(pd.read_csv(os.path.join(DATA_DIR, "initial_history.csv")))
+    train = to_days(pd.read_csv(os.path.join(DATA_DIR, "training_data.csv")))
+    return {k: np.concatenate([hist[k], train[k]]) for k in train}
 
 
 # past_* are 24x7 with yesterday in column 0
@@ -53,9 +51,9 @@ def pack_raw(month, day, weekday, fc, past_fc, past_nl, past_pr):
                            cols(past_fc), cols(past_nl), cols(past_pr)])
 
 
-# X: raw inputs (N x RAW_DIM), P: realized prices (N x 24)
-def build_dataset(days=None):
-    days = load_days() if days is None else days
+# X: raw inputs (N x 531), P: realized prices (N x 24)
+def build_dataset():
+    days = load_days()
     idx = np.arange(LAGS, len(days["month"]))
     back = lambda a, i: a[i - LAGS:i][::-1].T          # 24x7, column 0 = yesterday
     X = np.array([pack_raw(days["month"][i], days["day"][i], days["weekday"][i], days["fc"][i],

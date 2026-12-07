@@ -13,3 +13,6 @@ dist/
 *.out
 *.fls
 *.fdb_latexmk
+
+# course handout (not for the public repo)
+Final_Project_2026.pdf

@@ -7,10 +7,8 @@ import numpy as np
 
 from ess import battery as B
 from ess.data import ROOT, build_dataset, load_config, SL_PAST_PR
-from ess.features import scales
 from ess.forest import Forest
-from ess.linear import LinearCorrector
-from ess.mlp import MLPCorrector
+from ess.mlp import MLP
 from ess.optimize import solve_schedule
 
 FIRST_VAL_ROW = 91          # April 1
@@ -18,16 +16,14 @@ OOF = os.path.join(ROOT, "results", "oof")
 
 
 def models(cfg):
-    return {"spo_lossless": lambda: LinearCorrector(lossy=False, **cfg["linear"]),
-            "spo_lossy": lambda: LinearCorrector(lossy=True, **cfg["linear"]),
-            "mlp_lossless": lambda: MLPCorrector(lossy=False, **cfg["mlp"]),
-            "mlp_lossy": lambda: MLPCorrector(lossy=True, **cfg["mlp"]),
+    return {"mlp_lossless": lambda: MLP(lossy=False, **cfg["mlp"]),
+            "mlp_lossy": lambda: MLP(lossy=True, **cfg["mlp"]),
             "forest": lambda: Forest(cfg["seed"], **cfg["forest"])}
 
 
-# plain average of the three methods; the two models of a pair count as one method
+# plain average of the two methods; the two nets count as one method
 def blend(f):
-    return ((f["spo_lossless"] + f["spo_lossy"]) / 2 + (f["mlp_lossless"] + f["mlp_lossy"]) / 2 + f["forest"]) / 3
+    return ((f["mlp_lossless"] + f["mlp_lossy"]) / 2 + f["forest"]) / 2
 
 
 # (train_rows, val_rows) per calendar month, one day dropped at the boundary
@@ -58,10 +54,10 @@ def walk_forward(X, P, refit=False):
 
 
 # daily revenue of planning on pred, stored energy carried between days
-def simulate(pred, prices, lossy, delta=None):
+def simulate(pred, prices, lossy):
     s, rev = B.S_MAX, np.zeros(len(prices))
     for i in range(len(prices)):
-        p = solve_schedule(pred[i], s, lossy, None if delta is None else delta[i])
+        p = solve_schedule(pred[i], s, lossy)
         assert B.is_feasible(p, s, lossy), f"infeasible schedule on day {i}"
         rev[i] = B.revenue(p, prices[i])
         s = B.trajectory(p, s, lossy)[-1]
@@ -69,32 +65,20 @@ def simulate(pred, prices, lossy, delta=None):
 
 
 def main():
-    cfg = load_config()
     X, P = build_dataset()
     oof = walk_forward(X, P, "--refit" in sys.argv)
-    folds = month_folds(X[:, 0].astype(int))
     va = np.arange(FIRST_VAL_ROW, len(X))
     rows = {"7-day mean of past prices (reference)": X[:, SL_PAST_PR].reshape(len(X), 7, 24).mean(1), **oof}
-    rows["linear pair 2/3 + forest 1/3 (no net)"] = (oof["spo_lossless"] + oof["spo_lossy"] + oof["forest"]) / 3
-    rows["blend of the three methods"] = mix = blend(oof)
-    # robust-LP error radius per fold, from earlier folds only (the first borrows its own)
-    sc = scales(X)[1]
-    resid = np.abs(P - mix) / sc[:, None]
-    unit = np.zeros(P.shape)
-    for k, (_, v) in enumerate(folds):
-        unit[v] = resid[np.concatenate([f[1] for f in folds[:k]]) if k else v].mean(0)
-    daily = {(n, l): simulate(f[va], P[va], l) for n, f in rows.items() for l in (False, True)}
-    for l, kappa in ((False, cfg["kappa_lossless"]), (True, cfg["kappa_lossy"])):
-        delta = kappa * sc[va, None] * unit[va] if kappa > 0 else None
-        daily["blend, deployed scheduler", l] = simulate(mix[va], P[va], l, delta)
+    rows["average of the two methods (deployed)"] = blend(oof)
+    daily = {(n, lossy): simulate(f[va], P[va], lossy) for n, f in rows.items() for lossy in (False, True)}
     ref = next(iter(rows))
     print(f"walk-forward, {len(va)} days, total revenue in dollars\n{'forecast':40s} {'lossless':>16s} {'lossy':>16s}")
-    for n in list(rows) + ["blend, deployed scheduler"]:
+    for n in rows:
         cells = []
-        for l in (False, True):
+        for lossy in (False, True):
             # standard error of the gap to the reference row
-            se = (daily[n, l] - daily[ref, l]).std(ddof=1) * np.sqrt(len(va))
-            cells.append(f"{daily[n, l].sum():,.0f}" + (f" ± {se:,.0f}" if se > 0 else ""))
+            se = (daily[n, lossy] - daily[ref, lossy]).std(ddof=1) * np.sqrt(len(va))
+            cells.append(f"{daily[n, lossy].sum():,.0f}" + (f" ± {se:,.0f}" if se > 0 else ""))
         print(f"{n:40s} {cells[0]:>16s} {cells[1]:>16s}")
 
 

@@ -1,16 +1,18 @@
 # Local copy of the evaluator loop; on the training year the score is in-sample.
 #   python local_evaluator.py [--data some.csv --history hist.csv --days 60]
 import argparse
+import os
 import time
 import numpy as np
 import pandas as pd
 
 from ess import battery as B
-from ess.data import _to_days, LAGS, DATA_DIR
-import os
+from ess.data import to_days, LAGS, DATA_DIR
+from schedule_lossless import schedule_lossless
+from schedule_lossy import schedule_lossy
 
 
-def run(schedule_fn, lossy, days, n_hist, n_days=None, tol=1e-9, verbose=False):
+def run(schedule_fn, lossy, days, n_hist, n_days=None, verbose=False):
     D = len(days["month"]) - n_hist if n_days is None else n_days
     s, total, t0 = B.S_MAX, 0.0, time.time()
     for i in range(D):
@@ -22,14 +24,14 @@ def run(schedule_fn, lossy, days, n_hist, n_days=None, tol=1e-9, verbose=False):
         if p.shape not in ((24, 1), (24,)) or not np.all(np.isfinite(p)):
             return dict(ok=False, reason=f"day {i}: invalid output shape/values {p.shape}")
         p = p.ravel()
-        if not B.is_feasible(p, s, lossy, tol=tol):
+        if not B.is_feasible(p, s, lossy):
             return dict(ok=False, reason=f"day {i}: infeasible schedule")
         r = B.revenue(p, days["price"][a])
         total += r
         s = B.trajectory(p, s, lossy)[-1]
         if verbose:
             print(f"day {i:3d} revenue {r:8.2f} end energy {s:.3f}")
-    return dict(ok=True, revenue=total, days=D, runtime_s=time.time() - t0, final_energy=s)
+    return dict(ok=True, revenue=total, days=D, runtime_s=time.time() - t0)
 
 
 if __name__ == "__main__":
@@ -39,10 +41,8 @@ if __name__ == "__main__":
     ap.add_argument("--days", type=int, default=None)
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
-    hist, data = _to_days(pd.read_csv(args.history)), _to_days(pd.read_csv(args.data))
+    hist, data = to_days(pd.read_csv(args.history)), to_days(pd.read_csv(args.data))
     days = {k: np.concatenate([hist[k], data[k]]) for k in data}
-    from schedule_lossless import schedule_lossless
-    from schedule_lossy import schedule_lossy
     for name, fn, lossy in (("lossless", schedule_lossless, False), ("lossy", schedule_lossy, True)):
         res = run(fn, lossy, days, len(hist["month"]), args.days, verbose=args.verbose)
         if res["ok"]:

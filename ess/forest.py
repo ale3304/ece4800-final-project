@@ -5,7 +5,7 @@ from .features import hour_features, scales
 
 
 class Forest:
-    def __init__(self, seed=0, **kw):
+    def __init__(self, seed, **kw):
         self.seed, self.kw = seed, kw
 
     def fit(self, X, prices):
